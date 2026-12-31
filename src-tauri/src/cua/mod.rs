@@ -1,6 +1,8 @@
 //! Desktop sharing is started only from a local Butler private conversation.
 mod action;
 #[cfg(any(windows, target_os = "macos"))]
+mod shortcuts;
+#[cfg(any(windows, target_os = "macos"))]
 mod controls;
 #[cfg(any(windows, target_os = "macos"))]
 mod protection;

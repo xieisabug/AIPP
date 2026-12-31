@@ -518,6 +518,9 @@ impl Target {
                 return Ok(if native::keyboard(action, || fg_valid() && self.keyboard_target(uia)) { ok } else { unknown });
             }
             Kind::Key => {
+                if source.window.is_some() && action.value.as_deref().is_some_and(native::start_key) {
+                    return Err("仅共享窗口时无法打开系统开始菜单");
+                }
                 if is_focused_password(uia) {
                     return Err("密码框需要手动操作");
                 }

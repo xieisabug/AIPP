@@ -18,6 +18,8 @@ fn test_cua_physical_pointer_negative_monitor_and_drag() {
 fn test_cua_balanced_shortcuts_unicode_and_invalid_keys() {
     for bad in [
         "Win+R",
+        "Ctrl+Win",
+        "Win+L",
         "Alt+Tab",
         "Alt+F4",
         "Alt+Space",
@@ -30,7 +32,13 @@ fn test_cua_balanced_shortcuts_unicode_and_invalid_keys() {
     ] {
         assert!(chord(bad).is_none(), "expected {bad} to be blocked");
     }
+    assert_eq!(chord(" Win "), Some(vec![VK_LWIN]));
+    let start = press(&chord("win").unwrap());
+    for event in &start {
+        assert!(unsafe { event.Anonymous.ki.dwFlags.contains(KEYEVENTF_EXTENDEDKEY) });
+    }
     for valid in [
+        "Win",
         "Ctrl+A",
         "Ctrl+Enter",
         "Shift+Tab",

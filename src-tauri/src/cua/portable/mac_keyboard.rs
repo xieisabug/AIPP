@@ -4,6 +4,7 @@ use crate::cua::action::Reply;
 use std::time::Duration;
 
 pub(in crate::cua::portable) fn chord(value: &str) -> Option<(u16, CGEventFlags)> {
+    if !crate::cua::shortcuts::allowed(value, true) { return None; }
     let lower = value.trim().to_ascii_lowercase();
     let mut parts = lower.split('+').map(str::trim);
     let name = parts.next_back()?;
@@ -36,10 +37,6 @@ pub(in crate::cua::portable) fn chord(value: &str) -> Option<(u16, CGEventFlags)
         "f7" => 98, "f8" => 100, "f9" => 101, "f10" => 109, "f11" => 103, "f12" => 111,
         _ => return None,
     };
-    if (alt && matches!(code, 48 | 118 | 53 | 49)) || (ctrl && matches!(code, 53 | 49 | 12 | 4 | 50))
-        || (ctrl && matches!(code, 51 | 117)) || (ctrl && shift && matches!(code, 20 | 21 | 23)) {
-        return None;
-    }
     let mut flags = CGEventFlags::empty();
     if shift { flags |= CGEventFlags::CGEventFlagShift; }
     if ctrl && code == 48 {

@@ -700,239 +700,9 @@ struct StepResponse {
     value: Option<String>,
 }
 
-/// Freefall-inspired ultra-compact per-line command DSL for streaming execution.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DslCommand {
-    Act {
-        kind: Kind,
-        point: Option<[f64; 2]>,
-        to: Option<[f64; 2]>,
-        target: Option<String>,
-        to_target: Option<String>,
-        value: Option<String>,
-    },
-    Point {
-        point: [f64; 2],
-        caption: String,
-    },
-    Wait(u64),
-    Say(String),
-    Ask(String),
-    Done(String),
-    Answer(String),
-    Annotate,
-    Screen { index: usize, resume: bool },
-    Detail,
-    Compare(usize),
-}
-
-fn unquote(s: &str) -> String {
-    let t = s.trim();
-    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
-        let inner = &t[1..t.len() - 1];
-        inner.replace("\\\"", "\"").replace("\\'", "'").replace("\\\\", "\\")
-    } else {
-        t.to_owned()
-    }
-}
-
-fn parse_pair(a: &str, b: &str) -> Option<[f64; 2]> {
-    let x: f64 = a.trim_matches(|c: char| matches!(c, '[' | ',' | '(')).parse().ok()?;
-    let y: f64 = b.trim_matches(|c: char| matches!(c, ']' | ',' | ')')).parse().ok()?;
-    (x.is_finite() && y.is_finite() && (0.0..=1000.0).contains(&x) && (0.0..=1000.0).contains(&y)).then_some([x, y])
-}
-
-/// Parse one line of the Freefall-style streaming command DSL.
-/// Examples:
-///   `click 420 180 "搜索框"`
-///   `double 300 200`
-///   `right 500 500`
-///   `type "AIPP 实时协助"`
-///   `type 420 180 "AIPP 实时协助"`
-///   `press Enter` / `press Ctrl+A`
-///   `scroll down 500 500` / `scroll up`
-///   `drag 100 200 600 400`
-///   `move 320 440`
-///   `point 420 180 "这里点设置"`
-///   `wait 1000`
-///   `say "正在打开设置"`
-///   `ask "请确认是否发送"`
-///   `done "已完成设置"`
-pub(crate) fn parse_dsl_line(raw: &str) -> Option<DslCommand> {
-    let line = raw.trim().trim_start_matches(|c: char| c == '-' || c == '*' || c == '•').trim();
-    if line.is_empty() || line.starts_with("```") || line.starts_with('#') || line.starts_with("//") {
-        return None;
-    }
-    let (cmd_raw, rest) = match line.split_once(char::is_whitespace) {
-        Some((c, r)) => (c, r.trim()),
-        None => (line, ""),
-    };
-    let cmd = cmd_raw.to_ascii_lowercase();
-    match cmd.as_str() {
-        "answer" if !rest.is_empty() => Some(DslCommand::Answer(unquote(rest))),
-        "annotate" if rest.trim().is_empty() => Some(DslCommand::Annotate),
-        "screen" => {
-            let mut args = rest.split_whitespace();
-            let index = args.next()?.parse::<usize>().ok()?.checked_sub(1)?;
-            let resume = match args.next() {
-                Some("continue") => true,
-                None => false,
-                _ => return None,
-            };
-            if args.next().is_some() { return None; }
-            Some(DslCommand::Screen { index, resume })
-        }
-        "detail" if rest.is_empty() => Some(DslCommand::Detail),
-        "compare" => rest.trim().parse().ok().map(DslCommand::Compare),
-        "done" | "finish" => Some(DslCommand::Done(unquote(rest))),
-        "ask" | "blocked" => Some(DslCommand::Ask(if rest.is_empty() {
-            "需要你确认或补充信息".into()
-        } else {
-            unquote(rest)
-        })),
-        "say" | "note" | "status" => {
-            let msg = unquote(rest);
-            (!msg.is_empty()).then_some(DslCommand::Say(msg))
-        }
-        "wait" | "sleep" => {
-            let ms = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1000);
-            Some(DslCommand::Wait(ms))
-        }
-        "press" | "key" | "hotkey" => {
-            let value = unquote(rest);
-            (!value.is_empty()).then_some(DslCommand::Act {
-                kind: Kind::Key,
-                point: None,
-                to: None,
-                target: None,
-                to_target: None,
-                value: Some(value),
-            })
-        }
-        "type" | "input" | "write" => {
-            if rest.is_empty() {
-                return None;
-            }
-            // Supports both `type "hello"` and `type 420 180 "hello"`.
-            let mut parts = rest.splitn(3, char::is_whitespace);
-            if let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) {
-                if let Some(pt) = parse_pair(a, b) {
-                    let val = unquote(c);
-                    if !val.is_empty() {
-                        return Some(DslCommand::Act {
-                            kind: Kind::Type,
-                            point: Some(pt),
-                            to: None,
-                            target: None,
-                            to_target: None,
-                            value: Some(val),
-                        });
-                    }
-                }
-            }
-            let val = unquote(rest);
-            (!val.is_empty()).then_some(DslCommand::Act {
-                kind: Kind::Type,
-                point: None,
-                to: None,
-                target: None,
-                to_target: None,
-                value: Some(val),
-            })
-        }
-        "click" | "double" | "double_click" | "right" | "right_click" | "middle" | "middle_click" | "move" | "hover" | "focus" => {
-            let kind = match cmd.as_str() {
-                "double" | "double_click" => Kind::DoubleClick,
-                "right" | "right_click" => Kind::RightClick,
-                "middle" | "middle_click" => Kind::MiddleClick,
-                "move" | "hover" => Kind::Move,
-                "focus" => Kind::Focus,
-                _ => Kind::Click,
-            };
-            let tokens: Vec<&str> = rest.splitn(3, char::is_whitespace).collect();
-            if tokens.len() >= 2 {
-                if let Some(pt) = parse_pair(tokens[0], tokens[1]) {
-                    let target = tokens.get(2).map(|s| unquote(s)).filter(|s| !s.is_empty());
-                    return Some(DslCommand::Act {
-                        kind,
-                        point: Some(pt),
-                        to: None,
-                        target,
-                        to_target: None,
-                        value: None,
-                    });
-                }
-            }
-            let target = unquote(rest);
-            (!target.is_empty()).then_some(DslCommand::Act {
-                kind,
-                point: None,
-                to: None,
-                target: Some(target),
-                to_target: None,
-                value: None,
-            })
-        }
-        "point" | "annotate" => {
-            let tokens: Vec<&str> = rest.splitn(3, char::is_whitespace).collect();
-            if tokens.len() >= 2 {
-                if let Some(pt) = parse_pair(tokens[0], tokens[1]) {
-                    let caption = tokens.get(2).map(|s| unquote(s)).unwrap_or_default();
-                    return Some(DslCommand::Point { point: pt, caption });
-                }
-            }
-            None
-        }
-        "drag" => {
-            let tokens: Vec<&str> = rest.split_whitespace().collect();
-            if tokens.len() >= 4 {
-                if let (Some(from), Some(to)) = (parse_pair(tokens[0], tokens[1]), parse_pair(tokens[2], tokens[3])) {
-                    return Some(DslCommand::Act {
-                        kind: Kind::Drag,
-                        point: Some(from),
-                        to: Some(to),
-                        target: None,
-                        to_target: None,
-                        value: None,
-                    });
-                }
-            }
-            None
-        }
-        "scroll" | "scroll_up" | "scroll_down" | "scroll_left" | "scroll_right" => {
-            let (kind, tail) = match cmd.as_str() {
-                "scroll_up" => (Kind::ScrollUp, rest),
-                "scroll_down" => (Kind::ScrollDown, rest),
-                "scroll_left" => (Kind::ScrollLeft, rest),
-                "scroll_right" => (Kind::ScrollRight, rest),
-                _ => {
-                    let (dir, after) = match rest.split_once(char::is_whitespace) {
-                        Some((d, a)) => (d.to_ascii_lowercase(), a.trim()),
-                        None => (rest.to_ascii_lowercase(), ""),
-                    };
-                    let k = match dir.as_str() {
-                        "up" => Kind::ScrollUp,
-                        "left" => Kind::ScrollLeft,
-                        "right" => Kind::ScrollRight,
-                        _ => Kind::ScrollDown,
-                    };
-                    (k, after)
-                }
-            };
-            let tokens: Vec<&str> = tail.split_whitespace().collect();
-            let point = if tokens.len() >= 2 { parse_pair(tokens[0], tokens[1]) } else { None };
-            Some(DslCommand::Act {
-                kind,
-                point,
-                to: None,
-                target: None,
-                to_target: None,
-                value: None,
-            })
-        }
-        _ => None,
-    }
-}
+#[path = "dsl.rs"]
+mod dsl;
+pub(crate) use dsl::{parse_dsl_line, DslCommand};
 
 fn json_to_dsl(val: serde_json::Value) -> Vec<DslCommand> {
     let Ok(plan) = serde_json::from_value::<StepResponse>(val) else {
@@ -1074,14 +844,19 @@ mod progress;
 pub(crate) use progress::ControlSnapshot;
 use progress::{clean_commands, completion, control_changes, supported, Progress};
 
+const WINDOWS_PROMPT: &str = "当前为 Windows。共享显示器时可单独输出 press Win 打开开始菜单，等下一轮确认菜单已打开再输入应用名。仅共享窗口时不要按 Win。不支持 Win 组合键。";
+const MACOS_PROMPT: &str = "当前为 macOS。可根据当前截图在可见应用窗口内按坐标点击、悬停、滚动和拖动。不要猜测控件名。输入前核实焦点。常用 Command 快捷键写作 Ctrl（如 press Ctrl+L），Ctrl+Tab 仍为 Control+Tab。不要使用 Win、Cmd 或系统快捷键，打开应用请使用可见的 Dock 或访达。";
+const X11_PROMPT: &str = "当前为 Linux X11。只共享主屏，不可切屏。只能操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入。不要发送按键或按坐标盲点。";
+
 fn operate_prompt() -> String {
     let (_, grammar) = draw::PROMPT.split_once('\n').expect("drawing commands");
-    let platform = if cfg!(target_os = "linux") {
-        "\n当前为 X11。只共享主屏，不可切屏。只能操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入。"
-    } else if cfg!(target_os = "macos") {
-        "\n当前为 macOS。即使没有列出控件，也可根据当前截图在可见应用窗口内按坐标点击、悬停、滚动和拖动。不要猜测控件名。支持向可编辑文本框输入文字，常用 Ctrl 快捷键会映射为 Command，按键需核实焦点。"
-    } else { "" };
-    format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}{platform}")
+    let platform = match std::env::consts::OS {
+        "windows" => WINDOWS_PROMPT,
+        "macos" => MACOS_PROMPT,
+        "linux" => X11_PROMPT,
+        _ => "",
+    };
+    format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}\n{platform}")
 }
 
 const OPERATE_PROMPT: &str = r#"你是实时桌面助手。根据用户原话、当前画面和对话上下文，决定直接回答、标注、切屏还是操作桌面。
@@ -1396,6 +1171,11 @@ pub async fn operate_screen(
                                     cur_frame = next;
                                     executed_cmds.push(line.clone());
                                     logs.push(format!("成功：{desc}"));
+                                    #[cfg(windows)]
+                                    if kind == Kind::Key && value.as_deref().is_some_and(super::native::start_key) {
+                                        logs.push("已发送 Win 键，请核实焦点后再继续".into());
+                                        break;
+                                    }
                                     if pinned {
                                         logs.push(PINNED_FEEDBACK.into());
                                         break;
@@ -1527,13 +1307,18 @@ pub async fn operate_screen(
                                 target,
                                 to_target,
                                 point: px,
-                                action: Action { target_id: String::new(), kind, value, to: to_px },
+                                action: Action { target_id: String::new(), kind, value: value.clone(), to: to_px },
                             };
                             match execution::apply_step(&app, &worker, version, frame.clone(), spec, 380, attempt.take()).await {
                                 Ok((desc, next, pinned)) => {
                                     cur_frame = next;
                                     executed_cmds.push(desc.clone());
                                     logs.push(format!("成功：{desc}"));
+                                    #[cfg(windows)]
+                                    if kind == Kind::Key && value.as_deref().is_some_and(super::native::start_key) {
+                                        logs.push("已发送 Win 键，请核实焦点后再继续".into());
+                                        break;
+                                    }
                                     if pinned {
                                         logs.push(PINNED_FEEDBACK.into());
                                         break;

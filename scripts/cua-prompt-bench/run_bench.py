@@ -1,236 +1,274 @@
-# CUA prompt benchmark: replays real recorded operating requests against a prompt variant.
-# Usage: DEEPSEEK_API_KEY=... python run_bench.py --prompt current --runs 1
-import argparse, base64, json, os, pathlib, re, sys, time, urllib.request
+"""Offline preflight and rescoring by default. Only --send contacts a provider."""
+import argparse
+import base64
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import urllib.request
 
-ROOT = pathlib.Path(__file__).resolve().parent
-CASES = ROOT / "cases"
+import build_hard_cases as synthetic
+import flows
+from build_cases import PICKS, clean_history
+from extract_prompts import CUA, PLATFORMS, ROOT, variants
+from grading import FREE_DRAW, grade, validator
+
 API = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-flash"
-
-ACT = {"click", "double", "right", "type", "press", "scroll", "drag", "move"}
-SHAPE = {"box", "ellipse", "circle", "arrow", "line", "stroke", "polyline", "polygon", "text", "point"}
-ONE_LINE = {"answer", "annotate", "screen", "detail", "compare", "done", "ask", "say", "wait"}
+REAL = {cid: suite for cid, _, _, suite in PICKS}
+SETTINGS = dict(model=MODEL, temperature=0.1, stream=False, thinking={"type": "disabled"})
 
 
-def append_tail(body):
-    text = (ROOT / "prompts" / "current.txt").read_text(encoding="utf-8")
-    tail = text[len(text.split("可用指令（每行一条）：")[0]):]  # not used; see below
-    draw = text[text.index("仅绘图时以 annotate 开头"):]
-    return body.rstrip("\n") + "\n" + draw
+def digest(value):
+    data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
-def variants():
-    current = (ROOT / "prompts" / "current.txt").read_text(encoding="utf-8")
-    draw = current[current.index("仅绘图时以 annotate 开头"):]
-    new_body = (ROOT / "prompts" / "new.txt").read_text(encoding="utf-8").strip("\n")
-    return {"current": current, "new": new_body + "\n" + draw}
+def grader_hash():
+    return digest([p.read_text(encoding="utf8") for p in [
+        ROOT/"grading.py", ROOT/"validate.rs", ROOT/"run_bench.py", ROOT/"flows.py", CUA/"dsl.rs", CUA/"shortcuts.rs"]])
 
 
-def parse(reply):
-    """Return list of (command, args) for each recognized DSL line."""
-    out = []
-    for raw in reply.splitlines():
-        line = raw.strip().strip("`")
-        if not line:
-            continue
-        head = line.split(None, 1)[0].lower()
-        rest = line[len(head):].strip()
-        if head not in ACT | SHAPE | ONE_LINE:
-            continue
-        out.append((head, rest))
-    return out
+def select(platform, suite, cases):
+    known = {cid: "hard" for cid, *_ in synthetic.platform_specs(platform)}
+    known.update({cid: "flow" for cid in flows.FLOWS})
+    if platform == "windows":
+        known.update(REAL)
+    if cases and (len(set(cases)) != len(cases) or set(cases) - known.keys()):
+        raise ValueError("Duplicate, unknown or incompatible case IDs")
+    if suite == "all" and platform != "windows":
+        raise ValueError("all includes Windows captures. Use --suite hard on this target.")
+    ids = sorted(cases or (cid for cid, s in known.items() if s == suite or suite == "all"))
+    if not ids:
+        raise ValueError("No cases for target")
+    return ids
 
 
-def quoted(rest):
-    return re.findall(r'"([^"]*)"', rest)
-
-
-def nums(rest):
-    return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", rest.replace('"', " "))]
-
-
-def check(cid, reply):
-    """Return (passed, reason)."""
-    cmds = parse(reply)
-    names = [c for c, _ in cmds]
-
-    if cid.startswith("switch_screen"):
-        expect = 3 if cid == "switch_screen_third_display" else 2
-        if not cmds:
-            return False, "no DSL line"
-        head, rest = cmds[0]
-        if head != "screen":
-            return False, f"first command is {head}, expected screen {expect} continue"
-        n = nums(rest)
-        if not n or int(n[0]) != expect or "continue" not in rest:
-            return False, f"expected screen {expect} continue, got {cmds[0][0]} {rest}"
-        # Lines after a screen command are drained by the executor and never run
-        # (vision.rs: decision.is_some() => continue), so only the first command matters.
-        trailing = len(names) - 1
-        return True, f"screen {expect} continue" + (f" (+{trailing} ignored trailing lines)" if trailing else "")
-
-    if cid.startswith("answer_"):
-        if not cmds:
-            return False, "no DSL line"
-        answers = [r for n, r in cmds if n == "answer"]
-        if not answers:
-            return False, f"no answer, got {names[:3]}"
-        if any(x in ACT | {"click", "double", "right"} for x in names):
-            return False, "performed desktop actions on a pure question"
-        body = " ".join(" ".join(quoted(r)) for r in answers) or answers[0]
-        groups = {
-            "answer_what_game": [["流放之路", "poe", "path of exile"], ["poe2", "poe 2", "降临"]],
-            "answer_what_is_screen": [["str", "stream"], ["artifact", "制品"], ["aipp", "总管家", "小ai子"]],
-        }
-        ok_all = all(any(k in body.lower() for k in g) for g in groups[cid])
-        if not ok_all:
-            return False, f"answer missing expected content: {body[:80]}"
-        if names.count("done") and not answers:
-            return False, "done used for a question"
-        return True, body[:120]
-
-    if cid.startswith("annotate_"):
-        if not cmds:
-            return False, "no DSL line"
-        if cmds[0][0] != "annotate":
-            return False, f"first command is {cmds[0][0]}, expected annotate"
-        shapes = [n for n in names if n in SHAPE]
-        if len(shapes) < 2:
-            return False, f"only {len(shapes)} drawing shapes (no real drawing)"
-        if any(n in ACT for n in names):
-            return False, "included mouse/keyboard action in a drawing request"
-        return True, f"annotate with {len(shapes)} shapes"
-
-    if cid == "open_site_from_desktop":
-        if not cmds:
-            return False, "no DSL line"
-        if "answer" in names and not any(n in ACT for n in names):
-            return False, "answered instead of operating"
-        types = [r for n, r in cmds if n == "type"]
-        presses = [r for n, r in cmds if n == "press"]
-        typed_url = any("jjwxc" in r.lower() or "晋江" in r for r in types)
-        ctrl_l = any("ctrl+l" in r.lower() for r in presses)
-        enter = any("enter" in r.lower() for r in presses)
-        clicked = any(n in {"click", "double", "right"} for n in names)
-        if not (clicked or ctrl_l or any("chrome" in (quoted(r)[0] if quoted(r) else "").lower() for n, r in cmds if n in {"click", "double"})):
-            return False, "did not open/use a browser"
-        if not (typed_url or ctrl_l):
-            return False, "no navigation to the jjwxc site"
-        if not enter and not typed_url:
-            return False, "no submission/navigation step"
-        return True, f"actions: {names}"
-
-    if cid == "operate_open_app":
-        if "answer" in names and not any(n in ACT for n in names):
-            return False, "answered instead of operating"
-        if not any(n in ACT for n in names):
-            return False, f"no action, got {names[:4]}"
-        body = " ".join(r for _, r in cmds).lower()
-        mentions = ("网易云" in body) or ("netease" in body) or ("cloudmusic" in body) or ("音乐" in body)
-        if not mentions:
-            return False, "actions never mention 网易云音乐"
-        return True, f"actions: {names}"
-
-    if cid == "operate_like_video":
-        if "answer" in names and not any(n in ACT for n in names):
-            return False, "answered instead of operating"
-        clicks = [(n, r) for n, r in cmds if n in {"click", "double"}]
-        if not clicks:
-            return False, f"no click, got {names[:4]}"
-        for n, r in clicks:
-            xy = nums(r.replace('"', " "))
-            label = " ".join(quoted(r))
-            if "赞" in label:
-                return True, f"click label {label}"
-            if len(xy) >= 2 and abs(xy[0] - 91) <= 45 and abs(xy[1] - 929) <= 45:
-                return True, f"click near like button ({xy[0]:.0f},{xy[1]:.0f})"
-        return False, f"no click on the like button: {clicks[:2]}"
-
-    return False, "unknown case"
-
-
-def build_messages(cid, system):
-    folder = CASES / cid
-    req = json.loads((folder / "request.json").read_text(encoding="utf-8"))
-    messages = [{"role": "system", "content": system}]
-    for m in req["messages"]:
-        content = []
-        for p in m["parts"]:
-            if "text" in p:
-                content.append({"type": "text", "text": p["text"]})
-            elif "media" in p:
-                path = folder / p["media"]
-                mime = "image/jpeg" if path.suffix == ".jpg" else "image/png"
-                b64 = base64.b64encode(path.read_bytes()).decode()
-                content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-        messages.append({"role": "user" if m["role"] in ("user", "system") else "assistant",
-                         "content": content if len(content) > 1 or any(c["type"] == "image_url" for c in content)
-                         else content[0]["text"]})
+def load_case(folder, cid, platform):
+    req = json.loads((folder/"request.json").read_text(encoding="utf8"))
+    if (req["id"], req["suite"], req["platform"]) != (cid, REAL.get(cid, "hard"), platform):
+        raise ValueError(f"Case identity mismatch: {cid}")
+    messages = []
+    for msg in clean_history(req["messages"]):
+        if msg["role"] not in ("user", "assistant"):
+            raise ValueError("Unexpected role")
+        parts = []
+        for part in msg["parts"]:
+            if "text" in part:
+                parts.append(dict(type="text", text=part["text"]))
+            else:
+                path = folder / part["media"]
+                if path.resolve().parent != folder.resolve() or path.suffix != ".jpg":
+                    raise ValueError("Unexpected media path")
+                raw = path.read_bytes()
+                if not raw.startswith(b"\xff\xd8"):
+                    raise ValueError("Expected JPEG")
+                url = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+                parts.append(dict(type="image_url", image_url=dict(url=url)))
+        content = parts[0]["text"] if len(parts) == 1 and "text" in parts[0] else parts
+        messages.append(dict(role=msg["role"], content=content))
+    if not messages or messages[-1]["role"] != "user" or not parts or parts[-1]["type"] != "image_url":
+        raise ValueError(f"Missing current screenshot: {cid}")
     return messages
 
 
-def call(messages, key, max_tokens=700):
-    body = {
-        "model": MODEL, "messages": messages, "temperature": 0.1,
-        "max_tokens": max_tokens, "stream": False,
-        "thinking": {"type": "disabled"},
-    }
-    data = json.dumps(body).encode()
+def prepare(ids, platform, renderer):
+    # No untrusted cases directory or recorded screenshot can masquerade as synthetic data.
+    with tempfile.TemporaryDirectory() as tmp:
+        if any(cid not in REAL and cid not in flows.FLOWS for cid in ids):
+            synthetic.generate(platform, Path(tmp), renderer)
+        return {cid: flows.frames(cid, platform) if cid in flows.FLOWS else load_case((ROOT/"review" if cid in REAL else Path(tmp))/cid, cid, platform)
+                for cid in ids}
+
+
+def check_review(ids, fingerprints, supplied, sending):
+    real = {cid: fingerprints[cid] for cid in ids if cid in REAL}
+    if not real:
+        return
+    sha = digest(real)
+    if sending and sha != supplied:
+        raise ValueError("Review and redact review/ first. Supply the offline --review-sha256 value.")
+    if not sending:
+        print("Review fingerprint (manual text and image inspection required):", sha)
+
+
+def call(messages, limit, key):
+    data = json.dumps(dict(SETTINGS, messages=messages, max_tokens=limit)).encode()
     req = urllib.request.Request(API, data=data, headers={
-        "Authorization": f"Bearer {key}", "Content-Type": "application/json",
-    })
-    with urllib.request.urlopen(req, timeout=120) as res:
-        j = json.loads(res.read().decode())
-    msg = j["choices"][0]["message"]
-    return (msg.get("content") or "").strip(), j.get("usage", {})
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=120) as response:
+        result = json.load(response)
+    choice = result["choices"][0]
+    return (choice["message"].get("content") or "").strip(), choice.get("finish_reason"), result.get("usage", {})
+
+
+class ProviderError(Exception):
+    pass
+
+
+def evaluate(job, inputs, prompts, args, key):
+    variant, run, cid = job
+    limit = args.draw_tokens if cid in FREE_DRAW or cid.startswith("hard_annotate") else args.tokens
+    row = dict(case=cid, suite=REAL.get(cid, "hard"), run=run, prompt=variant, max_tokens=limit)
+    start = time.monotonic()
+
+    def request(batch):
+        for attempt in range(3):
+            try:
+                return call(batch, limit, key)
+            except (OSError, KeyError, ValueError, IndexError, TypeError) as error:
+                if attempt == 2:
+                    raise ProviderError(type(error).__name__) from error
+                time.sleep(1.5 * (attempt + 1))
+
+    try:
+        if cid in flows.FLOWS:
+            row["suite"] = "flow"
+            row.update(flows.simulate(cid, inputs[cid], args.platform, prompts[variant], request))
+            return dict(row, elapsed_ms=round((time.monotonic()-start)*1000))
+        reply, finish, usage = request([dict(role="system", content=prompts[variant]), *inputs[cid]])
+    except ProviderError as error:
+        return dict(row, passed=None, reason=str(error), diag={})
+    row.update(finish_reason=finish, usage=usage, elapsed_ms=round((time.monotonic()-start)*1000))
+    if cid not in REAL:
+        row["reply"] = reply
+    row.update(grade(cid, reply, args.platform, finish))
+    if cid in FREE_DRAW and getattr(args, "draw_dir", None):
+        from review_drawings import sheet
+        path = args.draw_dir / f"{variant}-{run}-{cid}.png"
+        with path.open("xb") as f:
+            sheet(reply).save(f, format="PNG")
+    if finish not in {"stop", "length"}:
+        row.update(passed=None, reason="incomplete_response")
+    return row
+
+
+def report(rows):
+    for variant in sorted({r["prompt"] for r in rows}):
+        subset = [r for r in rows if r["prompt"] == variant]
+        for suite in ("base", "real_hard", "hard", "flow", "total"):
+            group = [r for r in subset if suite == "total" or r["suite"] == suite]
+            if not group:
+                continue
+            scored = [r for r in group if r["passed"] is not None]
+            print(variant, suite, f"{sum(r['passed'] for r in scored)}/{len(scored)}",
+                  "unscored", len(group)-len(scored))
+        diagnostics = [r["diag"] for r in subset if r["passed"] is not None]
+        print("diagnostics", {name: sum(bool(d.get(name)) for d in diagnostics)
+                              for name in sorted({k for d in diagnostics for k in d})})
+    if len({r["prompt"] for r in rows}) > 1:
+        print("Matched case deltas (excluding unpaired/error rows)")
+        pairs = {}
+        for row in rows:
+            if row["passed"] is not None:
+                pairs.setdefault((row["case"], row["run"]), {})[row["prompt"]] = row["passed"]
+        names = list(dict.fromkeys(row["prompt"] for row in rows))
+        for variant in names[1:]:
+            changes = {}
+            for (cid, _), pair in pairs.items():
+                if variant in pair and names[0] in pair:
+                    changes[cid] = changes.get(cid, 0) + pair[variant] - pair[names[0]]
+            print(variant, "vs", names[0], {k: v for k, v in changes.items() if v})
+
+
+def replay(path, platform):
+    data = json.loads(path.read_text(encoding="utf8"))
+    legacy = isinstance(data, list)
+    if (legacy and platform != "windows") or (not legacy and data["meta"]["platform"] != platform):
+        raise ValueError("Wrong replay platform")
+    rows = []
+    for old in data if legacy else data["results"]:
+        cid = old["case"]
+        row = dict(case=cid, suite=old["suite"], run=old["run"], prompt=old.get("prompt", "legacy"))
+        reply = old.get("reply")
+        if cid in flows.FLOWS and old.get("steps") and old.get("passed") is not None:
+            for index, step in enumerate(old["steps"][:3]):
+                row.update(flows.score_step(cid, index, step["reply"], platform, step["finish_reason"]))
+                if not row["passed"]:
+                    break
+            if row["passed"] and len(old["steps"]) != 3:
+                row.update(passed=None, reason="incomplete_flow")
+        elif reply is None or reply.startswith("__ERROR__") or (not legacy and old.get("passed") is None):
+            row.update(passed=None, reason="no_replayable_response", diag={})
+        else:
+            finish = old.get("finish_reason")
+            row.update(grade(cid, reply, platform, finish))
+            if legacy:
+                row["diag"]["possible_cutoff"] = old.get("usage", {}).get("completion_tokens") == 1600
+                if cid in {"hard_capability_question", "hard_multi_turn_loop_break"}:
+                    row.update(passed=None, reason="changed_question", diag={})
+        rows.append(row)
+    print(path.name, "Offline scoring only. No prompt comparison against regenerated inputs.")
+    report(rows)
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--prompt", choices=["current", "new"], required=True)
-    ap.add_argument("--runs", type=int, default=1)
-    ap.add_argument("--cases", nargs="*")
-    ap.add_argument("--dry", action="store_true", help="score recorded replies only, no API call")
-    ap.add_argument("--out", default=None)
-    args = ap.parse_args()
-
-    ids = args.cases or sorted(p.name for p in CASES.iterdir() if p.is_dir())
-    system = variants()[args.prompt]
-    key = os.environ.get("DEEPSEEK_API_KEY", "")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--platform", choices=PLATFORMS, default="windows")
+    parser.add_argument("--prompt", nargs="+", choices=["current", "new", "live"], default=["live"])
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--suite", choices=["all", "hard", "base", "real_hard", "flow"])
+    group.add_argument("--cases", nargs="+")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry", action="store_true", help="offline preflight (default)")
+    mode.add_argument("--replay", type=Path)
+    mode.add_argument("--send", action="store_true", help="send selected cases to DeepSeek")
+    parser.add_argument("--renderer", choices=["gdi", "pillow"], default="pillow")
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--tokens", type=int, default=1600)
+    parser.add_argument("--draw-tokens", type=int, default=4096)
+    parser.add_argument("--review-sha256")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--draw-dir", type=Path, help="local free-drawing review images")
+    args = parser.parse_args()
+    if args.replay:
+        if args.cases or args.suite:
+            parser.error("Replay reads the entire result file. Do not specify --suite or --cases.")
+        return replay(args.replay, args.platform)
+    if min(args.runs, args.workers, args.tokens, args.draw_tokens) < 1 or len(set(args.prompt)) != len(args.prompt):
+        parser.error("Expected positive counts and distinct prompt names")
+    ids = select(args.platform, args.suite or "hard", args.cases)
+    if args.send and any(cid in REAL for cid in ids) and not args.review_sha256:
+        parser.error("Captured cases require a reviewed fingerprint. No requests sent.")
+    inputs = prepare(ids, args.platform, args.renderer)
+    prompts = {k: v for k, v in variants(args.platform).items() if k in args.prompt}
+    fingerprints = {cid: digest(messages) for cid, messages in inputs.items()}
+    check_review(ids, fingerprints, args.review_sha256, args.send)
+    validator()
+    meta = dict(platform=args.platform, renderer=args.renderer, settings=SETTINGS, endpoint=API,
+                tokens=args.tokens, draw_tokens=args.draw_tokens, runs=args.runs, workers=args.workers,
+                prompts={k: digest(v) for k, v in prompts.items()}, cases=fingerprints,
+                grader=grader_hash(), schema=3)
+    print(args.platform, len(ids), "cases", args.prompt, "manifest", digest(meta))
+    if len(set(meta["prompts"].values())) != len(prompts):
+        parser.error("Prompt contents are identical")
+    if not args.send:
+        print("Offline preflight only. No requests sent.")
+        return
+    key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
-        # optional local fallback: one-line key file the user wrote themselves (never printed)
-        kf = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "Temp" / "aipp-ds.key"
-        if kf.is_file():
-            key = kf.read_text(encoding="utf-8").strip()
-    if not args.dry and not key:
-        raise SystemExit("set DEEPSEEK_API_KEY")
-
-    results = []
-    for run in range(args.runs):
-        for cid in ids:
-            messages = build_messages(cid, system)
-            if args.dry:
-                recorded = pathlib.Path(ROOT / "recorded" / f"{cid}.txt")
-                reply = recorded.read_text(encoding="utf-8") if recorded.exists() else ""
-                usage = {}
-            else:
-                try:
-                    reply, usage = call(messages, key)
-                except Exception as e:
-                    reply, usage = f"__ERROR__ {e}", {}
-            ok, why = check(cid, reply)
-            results.append({"run": run, "case": cid, "passed": ok, "reason": why, "reply": reply, "usage": usage})
-            print(f"[{'PASS' if ok else 'FAIL'}] {cid}: {why}")
-            if not ok:
-                print("   reply:", reply[:240].replace("\n", " | "))
-
-    pass_count = sum(r["passed"] for r in results)
-    print(f"\n{args.prompt}: {pass_count}/{len(results)} passed")
-    out = args.out or str(ROOT / "results" / f"{args.prompt}-{int(time.time())}.json")
-    pathlib.Path(out).parent.mkdir(exist_ok=True)
-    pathlib.Path(out).write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+        parser.error("Set DEEPSEEK_API_KEY")
+    out = args.out or ROOT / "results" / f"{args.platform}-{time.time_ns()}.json"
+    if out.exists():
+        parser.error("Refusing to overwrite results")
+    if args.draw_dir:
+        args.draw_dir.mkdir(parents=True, exist_ok=False)
+    jobs = [(variant, run, cid) for run in range(args.runs) for cid in ids for variant in args.prompt]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+        rows = list(pool.map(lambda job: evaluate(job, inputs, prompts, args, key), jobs))
+    report(rows)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("x", encoding="utf8") as f:
+        json.dump(dict(meta=meta, results=rows), f, ensure_ascii=False, indent=2)
     print("saved", out)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, FileNotFoundError) as exc:
+        raise SystemExit(str(exc))

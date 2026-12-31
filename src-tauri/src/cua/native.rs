@@ -57,7 +57,8 @@ fn press(keys: &[VIRTUAL_KEY]) -> Vec<INPUT> {
     for &vk in keys {
         let flags = if matches!(
             vk,
-            VK_LEFT
+            VK_LWIN
+                | VK_LEFT
                 | VK_RIGHT
                 | VK_UP
                 | VK_DOWN
@@ -86,7 +87,15 @@ fn press(keys: &[VIRTUAL_KEY]) -> Vec<INPUT> {
     out
 }
 
+pub(super) fn start_key(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("win")
+}
+
 pub fn chord(value: &str) -> Option<Vec<VIRTUAL_KEY>> {
+    if !super::shortcuts::allowed(value, false) { return None; }
+    if start_key(value) {
+        return Some(vec![VK_LWIN]);
+    }
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
@@ -154,19 +163,6 @@ pub fn chord(value: &str) -> Option<Vec<VIRTUAL_KEY>> {
         }
         _ => return None,
     };
-    // Block OS-level traps only; allow ordinary app shortcuts like Ctrl+Enter, Alt+D, F1-F12.
-    if keys.contains(&VK_MENU) && matches!(vk, VK_TAB | VK_F4 | VK_ESCAPE | VK_SPACE) {
-        return None;
-    }
-    if keys.contains(&VK_CONTROL) && keys.contains(&VK_MENU) && vk == VK_DELETE {
-        return None;
-    }
-    if keys.contains(&VK_CONTROL) && vk == VK_ESCAPE {
-        return None;
-    }
-    if keys.contains(&VK_CONTROL) && keys.contains(&VK_SHIFT) && vk == VK_ESCAPE {
-        return None;
-    }
     keys.push(vk);
     Some(keys)
 }
@@ -235,6 +231,12 @@ pub fn keyboard(action: &Action, valid: impl Fn() -> bool) -> bool {
     let Some(value) = action.value.as_deref() else { return false };
     if action.kind == Kind::Key {
         let Some(keys) = chord(value) else { return false };
+        // Never turn a standalone Start request into a chord with held modifiers.
+        if keys == [VK_LWIN] && [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .iter().any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) < 0 })
+        {
+            return false;
+        }
         return valid() && dispatch(&press(&keys));
     }
     type_text(value, |_, ch| valid() && dispatch(&unicode(ch)))
