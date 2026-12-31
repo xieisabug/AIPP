@@ -110,7 +110,7 @@ Chats and settings stay on your device by default. Requests to cloud models and 
 
 ## Ask an assistant to look at your screen
 
-> **Development preview** — These features are on `main` and were added after v1.11.2.
+> **New in v1.12.0** — Live assistance is available on Windows, experimental on macOS, and unverified on Linux.
 
 Choose a vision model in the Butler settings. In a direct chat, select the sparkling pointer at the bottom left to start [live assistance](docs/product/18-Butler任务系统.md#实时协助). On Windows, share a window or display, then type “Circle the session with the fewest places left.” Configure a speech model to give the same instruction by voice.
 
@@ -121,7 +121,7 @@ Choose a vision model in the Butler settings. In a direct chat, select the spark
 
 The vision model receives screenshots and visible control details as needed. On supported systems, mouse and keyboard control within the shared area is enabled by default. Pause the task or end sharing from the floating toolbar. macOS support is experimental. Linux is unverified, and Wayland supports viewing only.
 
-The development build also lets you point separate instances of an agent at different local configuration directories. Connecting an app installs its companion skills automatically. You can add missing skills to an existing connection separately.
+Starting with v1.12.0, you can point separate instances of an agent at different local configuration directories. Connecting an app installs its companion skills automatically. You can add missing skills to an existing connection separately.
 
 <details>
 <summary><strong>Build from Source, Self-Hosted Sync & Tech Stack</strong></summary>
