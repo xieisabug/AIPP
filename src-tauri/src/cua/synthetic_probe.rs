@@ -50,7 +50,7 @@ pub(crate) async fn run(handle: &AppHandle) -> bool {
         println!("CUA_BENCH fixture={round} bytes={} encode_ms={}", jpeg.len(), start.elapsed().as_millis());
         for (key, client) in &clients {
             let messages = build_rolling_messages(&VecDeque::new(),
-                "只有当前屏幕。用户目标：单击唯一绿色按钮中心。仅输出一条 click X Y。", &jpeg, None);
+                "只有当前屏幕。用户目标：单击唯一绿色按钮中心。仅输出一条 click X Y。", &jpeg, None, &[]);
             let request = ChatRequest::new(messages).with_system(operate_prompt());
             let mut options = ChatOptions::default().with_temperature(0.1).with_include_usage(true);
             if let Some(e) = minimal_thinking_effort(client.adapter(), client.model()) {
