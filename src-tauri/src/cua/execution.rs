@@ -1,6 +1,6 @@
 //! Verification and task continuation run independently of the audio transport.
 use super::{
-    capture::Frame, input::Worker, session::{Phase, Version},
+    capture::Frame, input::{Kind, Worker}, session::{Phase, Version},
     source::Source, tools::{self, ActSpec}, Runtime,
 };
 use std::{sync::{Arc, atomic::Ordering}, time::{Duration, Instant}};
@@ -114,17 +114,30 @@ pub async fn restore_target_focus(app: &AppHandle, version: Version, source: &So
     Ok(())
 }
 
-pub async fn apply_step(
+pub(super) struct Step {
+    pub feedback: String,
+    pub next: Arc<Frame>,
+    pub pinned: bool,
+    pub recheck_click: bool,
+}
+
+pub(super) fn click_change(before: &Frame, after: &Frame, point: [i32; 2], submitted: Instant) -> Option<bool> {
+    (before.transform == after.transform && after.after_at(point, submitted))
+        .then(|| !before.stable_at(after, point))
+}
+
+pub(super) async fn apply_step(
     app: &AppHandle,
     worker: &Arc<Worker>,
     version: Version,
     frame: Arc<Frame>,
+    before: &Frame,
     spec: ActSpec,
-    settle_ms: u64,
     mut motion: Option<&mut tools::Motion>,
-) -> Result<(String, Arc<Frame>, bool), String> {
+) -> Result<Step, String> {
     let runtime = app.state::<Runtime>();
-    let outcome = tools::execute_act(app.clone(), worker.clone(), version, frame.clone(), spec, motion.as_deref_mut()).await;
+    let kind = spec.action.kind;
+    let outcome = tools::execute_act(app.clone(), worker.clone(), version, frame, spec, motion.as_deref_mut()).await;
     let pinned = motion.as_ref().is_some_and(|retry| retry.pinned);
     let (summary, submitted, point) = {
         let mut d = runtime.0.lock().await;
@@ -151,16 +164,30 @@ pub async fn apply_step(
             Err(reason) => return Err(reason.into()),
         }
     };
-    let settle_ms = if pinned { settle_ms.max(1500) } else { settle_ms };
-    let next_frame = if settle_ms == 0 {
-        current(app, version).await?
-    } else {
-        settle_after_action(app, version, &frame, submitted, point, Duration::from_millis(settle_ms)).await?
+    let settle_ms = match kind {
+        _ if pinned => 1500,
+        Kind::Type | Kind::Move | Kind::Focus => 120,
+        _ => 380,
     };
+    let next_frame = settle_after_action(app, version, before, submitted, point, Duration::from_millis(settle_ms)).await?;
     if pinned && !next_frame.after_at(point, submitted) {
         return Err("动态画面操作已提交，未收到操作后的新画面，已暂停，请核对结果".into());
     }
-    Ok((summary, next_frame, pinned))
+    let mut feedback = format!("已提交：{summary}");
+    let mut recheck_click = false;
+    if kind == Kind::Click {
+        let changed = click_change(before, &next_frame, point, submitted);
+        super::diagnostics::record(version, "click_observed", &[
+            ("fresh", changed.is_some() as u64), ("patch_changed", (changed == Some(true)) as u64),
+        ]);
+        recheck_click = changed != Some(true);
+        feedback.push_str(match changed {
+            Some(true) => "，落点附近有变化，请核对实际状态",
+            Some(false) => "，落点附近未见明显变化，请核对原图并重新定位，不要原位重复点击",
+            None => "，尚未取到点击后的新画面，效果未知，请先核对，不要重复点击",
+        });
+    }
+    Ok(Step { feedback, next: next_frame, pinned, recheck_click })
 }
 
 pub fn foreground_granted(live: &super::live::Live) -> bool {

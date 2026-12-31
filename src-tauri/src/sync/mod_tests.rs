@@ -69,6 +69,9 @@ fn spec(name: &str) -> SyncTableSpec {
     specs().into_iter().find(|s| s.object_type == name).unwrap()
 }
 
+#[path = "builtin_identity_tests.rs"]
+mod builtin_identity_tests;
+
 fn change(object_type: &str, object_id: &str, version: i64, payload: JsonValue) -> PullChange {
     serde_json::from_value(json!({
         "seq": version, "event_id": format!("event-{object_id}-{version}"), "device_id": "other",

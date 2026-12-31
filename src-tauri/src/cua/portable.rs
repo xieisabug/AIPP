@@ -582,7 +582,7 @@ pub mod ui_tree {
             .find(|n| n.focused && source.covers(n.rect))
             .map(|n| n.center);
         #[cfg(target_os = "macos")]
-        if matches!(_kind, Kind::Key | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight) {
+        if matches!(_kind, Kind::Key | Kind::Type | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight) {
             return focus.or_else(|| tree.center.filter(|point| source.includes(*point)));
         }
         focus
@@ -626,12 +626,15 @@ pub mod input {
                 };
                 let (reply, answer) = oneshot::channel();
                 let deadline = ticket.deadline;
+                let locating = matches!(job, Request::Locate { .. });
                 if commands.try_send(Command::Input { job, ticket, reply }).is_err() {
                     return Reply::Status("共享已结束或正在处理其他操作");
                 }
                 match tokio::time::timeout_at(deadline.into(), answer).await {
                     Ok(Ok(result)) => result,
-                    _ => Reply::Status("输入结果待核对"),
+                    Ok(Err(_)) => Reply::Status("macOS 控件服务已中断"),
+                    Err(_) if locating => Reply::Status("定位超时，尚未操作"),
+                    Err(_) => Reply::Status("执行超时，请查看画面确认结果"),
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -642,7 +645,7 @@ pub mod input {
         pub(super) async fn request_node(&self, job: Request, ticket: Ticket) -> Reply {
             let mut target = self.target.lock().await;
             match job {
-                Request::Locate { point: p, expected_click } => {
+                Request::Locate { point: p, expected_click, .. } => {
                     *target = None;
                     let tree = self.source.shared.tree.read().unwrap();
                     let selected = tree.nodes

@@ -11,7 +11,7 @@ use core_foundation::{
 use core_graphics::{
     event::CGEvent,
     event_source::{CGEventSource, CGEventSourceStateID},
-    geometry::{CGPoint, CGSize},
+    geometry::{CGPoint, CGRect, CGSize},
 };
 use std::{
     ffi::c_void,
@@ -29,7 +29,7 @@ pub(super) use keyboard::chord;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn aipp_cua_front_window() -> u64;
+    fn aipp_cua_front_window(bounds: *mut CGRect) -> u64;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
@@ -54,7 +54,16 @@ extern "C" {
 }
 
 pub fn front_window() -> isize {
-    unsafe { aipp_cua_front_window() as isize }
+    unsafe { aipp_cua_front_window(ptr::null_mut()) as isize }
+}
+
+fn front_center() -> Option<[i32; 2]> {
+    let mut bounds = CGRect::default();
+    if unsafe { aipp_cua_front_window(&mut bounds) } == 0 { return None; }
+    Some([
+        (bounds.origin.x + bounds.size.width / 2.).floor() as i32,
+        (bounds.origin.y + bounds.size.height / 2.).floor() as i32,
+    ])
 }
 
 pub fn cursor_point() -> Result<[i32; 2], String> {
@@ -392,8 +401,10 @@ impl Backend {
                 if current.is_none_or(|app| app.pid != std::process::id() as i32) {
                     self.last_window = None;
                 }
-                current.and_then(|focus| Self::controls(&self.app, &self.display, focus, &mut self.last_window))
-                    .unwrap_or_default()
+                let mut tree = current.and_then(|focus| Self::controls(&self.app, &self.display, focus, &mut self.last_window))
+                    .unwrap_or_default();
+                tree.center = tree.center.or_else(front_center);
+                tree
             },
             || self.display.capture(),
         )

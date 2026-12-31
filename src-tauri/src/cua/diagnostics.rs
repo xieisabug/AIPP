@@ -54,7 +54,8 @@ fn emit(version: Version, stage: &'static str, row: Value) {
         if let Some(sender) = LOG.get() { let _ = sender.try_send(row.clone()); }
         tracing::debug!(target: "cua", %row, "实时协助");
         if matches!(stage, "capture_paused" | "locate_failed" | "action_failed" | "applied"
-            | "mac_target" | "mac_ax_press" | "mac_activated" | "mac_pointer" | "mac_mouse_down")
+            | "target_unresolved" | "mac_target" | "mac_ax_press" | "mac_activated" | "mac_pointer"
+            | "mac_mouse_down" | "mac_ax_type" | "mac_keyboard")
         {
             unsafe extern "C" {
                 fn aipp_cua_diagnostic(event: *const std::ffi::c_char);
