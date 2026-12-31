@@ -3825,16 +3825,7 @@ async fn initialize_conversation(
         }
     }
     if !message_attachment_list.is_empty() && origin.is_some_and(|s| s.starts_with("butler_group/")) {
-        if !agent {
-            if let Some(image) = message_attachment_list.iter().find(|f| f.attachment_type == AttachmentType::Image) {
-                let model = resolve_ask_model_detail(&LLMDatabase::new(app_handle)?, request.override_model_id.as_deref(), assistant_detail)
-                    .map_err(AppError::ProviderError)?;
-                if !model.model.vision_support {
-                    return Err(AppError::ProviderError(format!("模型 {} 未启用图片输入，无法读取 {}",
-                        model.model.code, image.attachment_url.as_deref().unwrap_or("图片附件"))));
-                }
-            }
-        }
+        // 群聊只额外准备附件副本。图片与私聊走相同的发送链路，提供商目录可能缺少能力标记。
         message_attachment_list = super::attachment_api::prepare_group_files(app_handle, message_attachment_list, agent).await?;
     }
     message_attachment_list = super::attachment_api::resolve_received_files(app_handle, message_attachment_list, agent).await?;

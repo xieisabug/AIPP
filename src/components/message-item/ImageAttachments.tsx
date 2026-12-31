@@ -96,6 +96,9 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
     const useGridLayout = imageAttachments.length > 1;
     // 移动端气泡可能窄于 300px，避免撑破气泡
     const widthClass = isMobilePlatform ? 'w-full max-w-[300px]' : 'w-[300px]';
+    // 桌面两列各 (300 - 8) / 2 px，行高不依赖原图尺寸。移动端保留图片参与气泡宽度计算。
+    const desktopGrid = useGridLayout && !isMobilePlatform;
+    const gridSizing = desktopGrid ? 'gap-[8px] auto-rows-[146px]' : 'gap-2';
 
     return (
         <div className="flex flex-col gap-2">
@@ -103,7 +106,7 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                 <div
                     className={
                         useGridLayout
-                            ? `mt-3 grid ${widthClass} grid-cols-2 gap-2`
+                            ? `mt-3 grid ${widthClass} grid-cols-2 ${gridSizing}`
                             : `mt-3 flex ${widthClass} flex-col gap-2`
                     }
                 >
@@ -141,7 +144,7 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                                 aria-label="点击使用系统默认程序打开图片"
                             >
                                 <img
-                                    className="block h-full w-full object-contain"
+                                    className={`block h-full w-full object-contain ${desktopGrid ? 'absolute inset-0' : ''}`}
                                     src={imageSrc}
                                     alt={attachment.attachment_url || 'Message attachment'}
                                     decoding="async"
