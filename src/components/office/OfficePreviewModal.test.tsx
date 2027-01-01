@@ -186,6 +186,28 @@ describe("OfficePreviewModal", () => {
         expect(screen.getByTestId("fake-pane")).toHaveAttribute("data-require-edit", "false");
     });
 
+    it("should show only icons with hover labels for preview and editing actions", async () => {
+        mockInvoke.mockResolvedValue(undefined);
+        render(<OfficePreviewModal />);
+        open();
+
+        function iconAction(name: string) {
+            const button = screen.getByRole("button", { name });
+            expect(button).toHaveAttribute("title", name);
+            expect(button.textContent).toBe("");
+            expect(button.querySelector("svg")).toBeInTheDocument();
+            return button;
+        }
+
+        fireEvent.click(iconAction("用外部应用打开"));
+        await waitFor(() => expect(screen.getByRole("button", { name: "用外部应用打开" })).toBeEnabled());
+        expect(mockInvoke).toHaveBeenCalledWith("open_office_file_externally", { source: { attachmentId: 3 } });
+        fireEvent.click(iconAction("编辑"));
+        expect(iconAction("另存副本")).toBeEnabled();
+        fireEvent.click(iconAction("退出编辑"));
+        expect(iconAction("编辑")).toBeEnabled();
+    });
+
     it("should save manual edits as a copy and ask before discarding unsaved changes", async () => {
         const bytes = new Uint8Array([1]).buffer;
         paneControl.requestSave = vi.fn().mockResolvedValue(bytes);
@@ -197,7 +219,7 @@ describe("OfficePreviewModal", () => {
         expect(screen.getByTestId("office-mode-badge")).toHaveTextContent("编辑中");
 
         act(() => paneControl.props!.onDirtyChange(true));
-        fireEvent.click(screen.getByText("退出编辑"));
+        fireEvent.click(screen.getByRole("button", { name: "退出编辑" }));
         expect(await screen.findByText("放弃未保存的修改？")).toBeInTheDocument();
         fireEvent.click(screen.getByText("继续编辑"));
         expect(screen.getByTestId("fake-pane")).toHaveAttribute("data-mode", "edit");
@@ -212,7 +234,7 @@ describe("OfficePreviewModal", () => {
             bytes,
         });
         // 保存成功后不再提示未保存
-        fireEvent.click(screen.getByText("退出编辑"));
+        fireEvent.click(screen.getByRole("button", { name: "退出编辑" }));
         await waitFor(() => expect(screen.getByTestId("fake-pane")).toHaveAttribute("data-mode", "view"));
     });
 });

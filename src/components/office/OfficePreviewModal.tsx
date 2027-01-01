@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { ExternalLink, Loader2, MessageSquarePlus, PenLine, Save, Sparkles, X } from "lucide-react";
+import { ExternalLink, Eye, Loader2, MessageSquarePlus, PenLine, Save, Sparkles, X } from "lucide-react";
 import {
     Dialog,
     DialogContent,
@@ -290,11 +290,21 @@ export const OfficePreviewModal: React.FC = () => {
     return (
         <>
             <Dialog open={Boolean(target)} onOpenChange={(open) => !open && !sending && guardDirty(close)}>
-                <DialogContent onEscapeKeyDown={(event) => {
-                    if (draft || sending) event.preventDefault();
-                    if (draft) setDraft(null);
-                }} className="flex max-h-[92vh] w-[95vw] max-w-5xl sm:max-w-5xl flex-col gap-0 overflow-hidden p-0">
-                    <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-3 pr-12 text-left">
+                <DialogContent
+                    onOpenAutoFocus={(event) => {
+                        // 打开时先聚焦预览窗口，避免自动弹出首个图标的提示。
+                        if (event.currentTarget instanceof HTMLElement) {
+                            event.preventDefault();
+                            event.currentTarget.focus({ preventScroll: true });
+                        }
+                    }}
+                    onEscapeKeyDown={(event) => {
+                        if (draft || sending) event.preventDefault();
+                        if (draft) setDraft(null);
+                    }}
+                    className="flex max-h-[92vh] w-[95vw] max-w-5xl sm:max-w-5xl flex-col gap-0 overflow-hidden p-0 outline-none"
+                >
+                    <DialogHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5 pr-11 text-left">
                         <div className="flex min-w-0 flex-1 items-center gap-2">
                             <OfficeFormatIcon ext={ext} className="h-4 w-4 shrink-0 text-muted-foreground" />
                             <DialogTitle className="truncate text-sm font-medium">
@@ -309,40 +319,56 @@ export const OfficePreviewModal: React.FC = () => {
                         </DialogDescription>
                         <div className="flex shrink-0 items-center gap-1.5">
                             {editable && supportsEdit && mode === "view" && (
-                                <Button type="button" variant="outline" size="sm" disabled={sending || Boolean(draft)} onClick={() => switchMode("edit")} className="h-8 gap-1.5 text-xs" data-testid="office-enter-edit">
-                                    <PenLine className="h-3.5 w-3.5" />
-                                    编辑
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="size-7"
+                                    iconLabel="编辑"
+                                    disabled={sending || Boolean(draft)}
+                                    onClick={() => switchMode("edit")}
+                                    data-testid="office-enter-edit"
+                                >
+                                    <PenLine className="size-3.5" />
                                 </Button>
                             )}
                             {mode === "edit" && (
                                 <>
-                                    <Button type="button" variant="outline" size="sm" onClick={() => switchMode("view")} className="h-8 text-xs">
-                                        退出编辑
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="size-7"
+                                        iconLabel="退出编辑"
+                                        onClick={() => switchMode("view")}
+                                    >
+                                        <Eye className="size-3.5" />
                                     </Button>
                                     <Button
                                         type="button"
-                                        size="sm"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="size-7"
+                                        iconLabel="另存副本"
                                         onClick={() => void handleSaveCopy()}
                                         disabled={saving || !loadedFile}
-                                        className="h-8 gap-1.5 text-xs"
                                         data-testid="office-save-copy"
                                     >
-                                        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                                        另存副本
+                                        {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
                                     </Button>
                                 </>
                             )}
                             {target?.revealPath && <RevealFileButton path={target.revealPath} conversationId={target.conversationId} />}
                             <Button
                                 type="button"
-                                variant="outline"
-                                size="sm"
+                                variant="ghost"
+                                size="icon"
+                                className="size-7"
+                                iconLabel="用外部应用打开"
                                 onClick={() => void handleOpenExternally()}
                                 disabled={openingExternal}
-                                className="h-8 gap-1.5 text-xs"
                             >
-                                {openingExternal ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}
-                                用外部应用打开
+                                {openingExternal ? <Loader2 className="size-3.5 animate-spin" /> : <ExternalLink className="size-3.5" />}
                             </Button>
                         </div>
                     </DialogHeader>
