@@ -1,6 +1,6 @@
 # 架构总览
 
-本文档承载 AIPP 的详细架构信息，从根目录 `AGENTS.md` 提取。日常开发规范见 `AGENTS.md`，各功能的用户向文档见 `docs/product/`。
+本文档承载 AIPP 的详细架构信息，从根目录 `AGENTS.md` 提取。日常开发规范见 `AGENTS.md`，各功能的实现边界与回归入口见[研发文档](./product/README.md)。
 
 ## Core Technologies
 
@@ -24,6 +24,7 @@ The application uses multiple Tauri windows for different features:
 -   **ChatUI Window**: Main chat interface
 -   **Schedule Window**: Scheduled task management and run logs
 -   **ButlerExperiment Window**: Butler main conversation, contacts and group chats, task board, approvals, Feishu status
+-   **Live assistance** (`cua_bar`, `cua_overlay`, `cua_overlay_*`): [CUA](./product/08-实时协助.md) uses dedicated control and overlay windows. [App.tsx](../src/App.tsx) routes these windows separately from ordinary chat windows.
 -   **Sidebar Window**: Conversation side panel for todo/context/artifact preview
 -   **ArtifactPreview Window**: Content preview (HTML, SVG, components)
 -   **Artifact Window**: Standalone artifact rendering window（关闭即隐藏、复用；打开 Artifact 浮层时 `prewarm_artifact_windows` 后台预热）
@@ -118,7 +119,7 @@ src-tauri/
 
 ## Built-in MCP Tools
 
-GitHub Agent 插件包由 `mcp/apps/bundles` 管理（格式、文件存储、Tauri API），前端入口为 `AgentPluginsConfig`。包内 Skills 通过 `agent_plugin` 来源接入原技能扫描与 `load_skill`；支持的 HTTP 连接复用应用凭据和执行链。与 JavaScript `PluginRuntime` 相互独立，详见 [GitHub 插件包](./product/21-GitHub插件包.md)。
+GitHub Agent 插件包由 `mcp/apps/bundles` 管理（格式、文件存储、Tauri API），前端入口为 `AgentPluginsConfig`。包内 Skills 通过 `agent_plugin` 来源接入原技能扫描与 `load_skill`；支持的 HTTP 连接复用应用凭据和执行链。与 JavaScript `PluginRuntime` 相互独立，详见 [GitHub 插件包](./product/05-能力系统.md#能力包)。
 
 The application includes built-in MCP tools in `mcp/builtin_mcp/`:
 
@@ -139,7 +140,7 @@ The application includes built-in MCP tools in `mcp/builtin_mcp/`:
 
 ## 关键产品面（Critical Features）
 
-维护以下核心产品面时不要破坏既有行为；各功能的用户向细节见 `docs/product/` 下对应文档：
+维护以下核心产品面时不要破坏既有行为；相关实现、权限与验证细节见[各模块研发文档](./product/README.md)：
 
 1.  Multi-Model Support（genai client）
 2.  Local Data Storage（SQLite）+ 可选自建同步（`src-tauri/src/sync.rs` + `sync-server/`）
@@ -164,11 +165,11 @@ The application includes built-in MCP tools in `mcp/builtin_mcp/`:
 
 会员服务 `app/routes/webhooks.py` 用 `/hooks/{id}` 接收外部事件，通过 `/v1/webhooks` 管理入口和领取状态。事件队列独立于跨设备同步，服务端能读取请求原文，落库时使用独立密钥加密。每个账号按助手稳定身份唯一绑定，只有创建设备能领取。
 
-桌面 `sync/webhooks.rs` 管理本机的预处理提示词和绑定，`sync/notifications.rs` 统一订阅同步和 Webhook 的 SSE 提示。`sync/webhooks/worker.rs` 收到提示后领取事件并调用 `scheduled_task_api::execute_webhook`。每次调用使用独立的 `scheduled_run` 会话，`channel_source=webhook`，不注册定时器。外部输入与本机指令分离，工具沿用无人值守审核。执行会话保留在本机，`scheduler/delivery.rs` 将最终结果按事件编号去重后交给当前私聊。详见[外部接入与 Webhook](./product/18-Butler任务系统.md#外部接入与-webhook)。
+桌面 `sync/webhooks.rs` 管理本机的预处理提示词和绑定，`sync/notifications.rs` 统一订阅同步和 Webhook 的 SSE 提示。`sync/webhooks/worker.rs` 收到提示后领取事件并调用 `scheduled_task_api::execute_webhook`。每次调用使用独立的 `scheduled_run` 会话，`channel_source=webhook`，不注册定时器。外部输入与本机指令分离，工具沿用无人值守审核。事件由创建设备执行。隐藏会话和消息参与聊天同步，接收端拉取历史不会重新执行或投递。`scheduler/delivery.rs` 将最终结果按事件编号去重后交给当前私聊。详见[外部接入与 Webhook](./product/07-管家系统.md#外部接入与-webhook)。
 
 ### 管家联系人分组
 
-桌面侧栏由 `ButlerContactList` 汇总两个标签的待处理、已完成和工作中会话，`ContactDirectory` 管理助手、群聊及特别关心。`ButlerSortableList` 沿用设置页共用的排序，组内移动只调整对应槽位。分组和特别关心单独保存在 `butler_contacts.folders`，由 `sync/butler_folders.rs` 在本机编号和同步身份之间转换，保存时核对上次读取的分组并保留尚未下载的成员。`list_assistants` 和 `message_bot` 复用同一份本机助手分组。带分组的协作按具体收件人校验归属，仍走原有协作队列，不改变群成员关系或会话权限。
+桌面侧栏由 `ButlerContactList` 汇总两个标签的待处理、执行出错、已完成和工作中会话，`ContactDirectory` 管理助手、群聊及特别关心。`ButlerSortableList` 沿用设置页共用的排序，组内移动只调整对应槽位。分组和特别关心单独保存在 `butler_contacts.folders`，由 `sync/butler_folders.rs` 在本机编号和同步身份之间转换，保存时核对上次读取的分组并保留尚未下载的成员。`list_assistants` 和 `message_bot` 复用同一份本机助手分组。带分组的协作按具体收件人校验归属，仍走原有协作队列，不改变群成员关系或会话权限。
 
 ### 管家会话的固定工具
 
@@ -201,7 +202,7 @@ Agent 驱动的测试场景、上游参考及明确未覆盖的边界见 [Agent 
 
 Groups live in the Butler contact list and behave like a chat-app group: the user just posts; nobody picks recipients or discussion modes. `db/butler_group.rs` owns four tables: `butler_chat_group` (id = hidden `butler_group` conversation), `butler_chat_group_member` (one hidden `butler_group_member` execution conversation per membership, with `joined_after` / `delivered_through` cursors), `butler_chat_group_message` (the public log: user / member messages and system `notice` / `error` lines) and `butler_chat_group_turn` (the reply queue).
 
-Routing (`api/butler_group_runtime.rs` → `decide`): explicit `@name` / `@所有人` in the text, then a quoted member message, then a single-member group; otherwise `api/butler_group_router.rs` asks the Butler helper model (`butler_helper_model_id`, or the Butler model when unset) for an ordered responder list. With two or more explicit mentions the responders are fixed and the router only decides `rounds`. Router failures post a specific `error` line in the group; there is no model fallback. Selected responders run concurrently (round 1); they catch up on each other's replies through their cursors on the next turn. `rounds > 1` is a discussion: when every depth-0 turn of a round is terminal (finished, silent, failed or skipped) and at least one member spoke, `advance_discussion` queues the next round for the still-active participants; it stops on a quiet round, the planned round count (≤ 5), a newer user message, or a stop. Each member runs one turn at a time (FIFO); a turn whose trigger was already delivered in an earlier turn is skipped.
+Routing (`api/butler_group_runtime.rs` → `decide`): explicit `@name` / `@所有人` in the text, then a quoted member message, then a single-member group; otherwise `api/butler_group_router.rs` asks the default decision model (`conversation_summary.default_decision_model`, then the small helper and Butler models when unset) for an ordered responder list. With two or more explicit mentions the responders are fixed and the router only decides `rounds`. Router failures post a specific `error` line in the group; there is no model fallback. Selected responders run concurrently (round 1); they catch up on each other's replies through their cursors on the next turn. `rounds > 1` is a discussion: when every depth-0 turn of a round is terminal (finished, silent, failed or skipped) and at least one member spoke, `advance_discussion` queues the next round for the still-active participants; it stops on a quiet round, the planned round count (≤ 5), a newer user message, or a stop. Each member runs one turn at a time (FIFO); a turn whose trigger was already delivered in an earlier turn is skipped.
 
 A turn freezes the public upper bound, formats the other speakers' messages since the member's cursor as a plain transcript (`用户：…` / `成员名：…` / `〔系统〕…`, with quote excerpts and size caps) and calls `ask_ai` with origin `butler_group/{turn}` plus a per-turn `<group_chat>` prefix (roster, concurrent peers, discussion round guidance and a short chat-style reminder; not stored in history). `ask_ai` skips @assistant extraction, slash/template parsing and work context for that origin and rejects any other input into member conversations. `write_turn_input` inserts the user message only while the turn is still `running` and advances the cursor only after the write. Completion uses the last finished message after the input (same rule as peer exchanges): a complete reply is posted under the member's name with `source_conversation_id` / `source_message_id` pointing at that message (the UI renders group messages through the private-chat `MessageItem`, so token info, code preview/run and export target the real member message), `[[NO_REPLY]]` is silent, errors / interrupted ends post an `error` line, and an idle execution without a final reply fails after a grace period. `@name` in a member reply relays to that member along its own branch. After every tenth completed relay, each new invitation waits in the existing turn queue for a loop review. The group routing model sees the original task, the recipient and the last ten replies traced through trigger_seq and reply_seq. A confirmed loop skips just that invitation and posts the reason. An inconclusive or failed review allows the invitation to proceed. Participants of a discussion with rounds remaining are left to the next round instead. Stop/remove cancel queued turns, fence running ones and call `butler_peer::halt_turn`; late results of cancelled turns are dropped. Restart recovery publishes finished answers and reports unknown ones without retrying.
 
@@ -239,4 +240,3 @@ Members keep Butler-mode SuperAdmin tools, `butler_memory` (group scope + global
 - Provider：`copilot_token_manager::prepare_provider_configs` 先调用 `config_ref::prepare_provider_configs` 解析 api_key，并附一条仅在内存中的 `__aipp_vault_guard`。`create_client_with_config` 算出最终 endpoint 后，用 `check_provider_destination` 核对 origin；api_key 仍含引用时 fail-closed。`claude_sdk` 拒绝引用。设置页的 `export_llm_provider` 通过应用内确认框逐次确认（`utils/consent.rs`），`config_ref::export_provider_share` 核对接口授权并在后端生成加密分享码。
 
 `vault_references` 扫描 mcp.db 与 llm.db 中的引用，并给出当前目标与是否已确认，供保险箱页展示和确认。
-

@@ -194,7 +194,7 @@ in_progress         → 打开引导窗口，按 onboarding_step 恢复（4.4）
 - 接入改动：
   - `src-tauri/capabilities/migrated.json` 的 `windows` 加 `onboarding`。
   - `App.tsx` 的窗口标签映射加 `OnboardingWindow`。
-  - 更新 `docs/architecture.md` 和 `docs/product/14-多窗口架构.md` 的窗口列表。
+  - 更新 `docs/architecture.md` 和 `docs/product/15-多窗口架构.md` 的窗口列表。
 - 关闭事件：未完成时拦截并改为隐藏（4.3），完成时销毁。
 - 完成后打开哪个窗口：
   - 躺平：调用 `open_butler_experiment_window`（窗口不存在时会创建）。
@@ -776,8 +776,8 @@ models.dev 提供底模身份、当前提供商报价与原厂参考价。服务
 
 ### 15.4 文档
 
-- 实现完成后新增 `docs/product/23-首次使用引导.md`，并更新 `docs/product/README.md` 的索引。
-- 更新 `docs/architecture.md` 和 `docs/product/14-多窗口架构.md` 的窗口列表。
+- 实现完成后新增 `docs/product/01-首次使用引导.md`，并更新 `docs/product/README.md` 的索引。
+- 更新 `docs/architecture.md` 和 `docs/product/15-多窗口架构.md` 的窗口列表。
 - 在 `AGENTS.md` 补一段：引导写了哪些配置（`apply_onboarding_config`）、怎么判断本机智能体（`is_local_agent_api_type`，不要用 `matches_provider`）、各种兜底规则写在哪里。
 
 ## 16. 测试与验收

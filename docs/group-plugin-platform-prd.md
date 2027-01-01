@@ -184,7 +184,7 @@ butler_group_plugin_record(
 | P3 | 3.8 回执数据改造 | #388 已读 | #388 全部验收 |
 | P4 | 3.5 事项能力 | #378 群事项（改范围后） | 登记、更新、交付、跳回，主动整理中心与群侧栏数据一致 |
 
-P1 完成后，插件作者文档（官方 Skill `developing-aipp-plugins`）和 `docs/product/10-插件系统.md` 同步补充“群应用”一节。新能力都需要提高 `minAippVersion`。
+P1 完成后，插件作者文档（官方 Skill `developing-aipp-plugins`）和 `docs/product/14-插件系统.md` 同步补充“群应用”一节。新能力都需要提高 `minAippVersion`。
 
 ## 五、待决定
 

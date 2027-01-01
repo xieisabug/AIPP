@@ -51,7 +51,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
 
 ## 把模型和本机 Agent 用在同一个项目里
 
-接入 OpenAI、Anthropic、DeepSeek、Gemini、Ollama 等模型来源，也能调用本机的 Codex、Claude Code、Cursor、OpenCode、Pi、Kiro、Antigravity，或通过 [ACP](docs/product/11-ACP集成.md) 连接其他智能体。
+接入 OpenAI、Anthropic、DeepSeek、Gemini、Ollama 等模型来源，也能调用本机的 Codex、Claude Code、Cursor、OpenCode、Pi、Kiro、Antigravity，或通过 [ACP](./docs/product/04-模型与提供商/Agent与ACP.md) 连接其他智能体。
 
 在支持规划模式的通道上，可以先看方案、补充要求，再开始执行。对话里能展开文件差异和终端输出，右侧工作区可以查看分支、核对改动、起草提交说明。模型、审批选项和可用命令随通道而异。
 
@@ -65,7 +65,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
 - **快捷提问**　按 `Ctrl+Shift+I` 呼出 Ask，粘贴文字或拖入附件。窗口直接显示本轮回答，点「本轮过程」查看工具调用。
 - **长对话**　从任意一轮分叉，保留原来的讨论。用 `/compact` 压缩上下文，或在对话信息里查看 Token 和缓存用量。聊天记录可导出为 Markdown、Word、PDF 或 PNG。
 - **表格与文档**　聊天表格可以全屏查看、复制选区、导出 Excel 或 CSV。在 Office 预览里选中 Word 段落、Excel 单元格或当前幻灯片，逐处写下修改意见，助手会把修改结果保存为新副本。
-- **页面与图表**　用 [Artifact](docs/product/06-制品预览与执行.md) 预览 HTML、React、Vue 或 Mermaid。让助手准备多个方案后，在对话里切换预览，选定一个并附上修改意见。
+- **页面与图表**　用 [Artifact](./docs/product/13-制品预览与执行.md) 预览 HTML、React、Vue 或 Mermaid。让助手准备多个方案后，在对话里切换预览，选定一个并附上修改意见。
 
 ## 为助手添加应用和技能
 
@@ -76,7 +76,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
   <img alt="桌面能力市场展示 Papercraft、办公协作和开发工具等专题，以及应用和技能排行榜" src="docs/readme/capabilities-light.png" width="100%" />
 </picture>
 
-- 在「已安装」检查连接状态和待处理的更新。输入框里键入 `/` 可查找技能。也可以添加自己的 MCP 服务，或安装包含工具和技能的 [GitHub 能力包](docs/product/21-GitHub插件包.md)。
+- 在「已安装」检查连接状态和待处理的更新。输入框里键入 `/` 可查找技能。也可以添加自己的 MCP 服务，或安装包含工具和技能的 [GitHub 能力包](./docs/product/05-能力系统.md#能力包)。
 - 普通助手可以按连接和技能单独授权。管家模式下，各助手可使用全局启用的能力，工具调用仍按相应规则审核。
 - 在「设置 → 插件」更换主题和助手形象，或扩展消息渲染、快捷命令和后台功能。
 
@@ -88,7 +88,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
 | 每小时运行脚本，把结果交给已连接的 MCP 工具 | 用 **自动化任务** 编排并授权固定步骤，可设置等待和成功条件，执行时不调用模型。 |
 | GitLab 流水线失败时，发来项目、分支和失败作业 | 用 **Webhook** 接收事件。需要连接会员服务，由创建接收地址的那台设备处理，结果发回私聊。 |
 
-[定时任务](docs/product/09-定时任务.md)在设备上运行。在任务详情里可以逐次查看运行结果、通知状态和失败原因。
+[定时任务](./docs/product/09-定时任务.md)在设备上运行。在任务详情里可以逐次查看运行结果、通知状态和失败原因。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/schedule-dark.png" />
@@ -101,7 +101,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
 
 - **凭据保险箱**　助手在工具参数中填写 `<vault:github_token>` 这类占位符。AIPP 核对授权后在执行时替换，返回结果时遮盖凭据。网络请求可按站点授权，本机命令可按会话和凭据授权，本机文件与外部 stdio 程序仍需逐次确认。
 - **加密同步**　可以使用 AIPP 会员空间（邀请内测）或[自建同步服务](sync-server)。加密空间在本机加密聊天、配置和选中同步的凭据。请单独保存空间密钥，重置账号密码无法恢复它。旧自建空间需迁移后才能全量加密，独立附件原件不会自动上传。
-- **手机与飞书**　[Android 端](docs/product/20-移动导航与预览.md)可独立聊天，也可扫码配对局域网内的电脑。电脑允许对话后，手机能继续电脑上的聊天和管家私聊，审批留在电脑端。[飞书接入](docs/product/19-飞书集成.md)支持私聊、群聊绑定和交互卡片，仍属实验功能。
+- **手机与飞书**　[Android 端](./docs/product/17-移动导航与预览.md)可独立聊天，也可扫码配对局域网内的电脑。电脑允许对话后，手机能继续电脑上的聊天和管家私聊，审批留在电脑端。[飞书接入](./docs/product/10-飞书集成.md)支持私聊、群聊绑定和交互卡片，仍属实验功能。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/vault-dark.png" />
@@ -112,7 +112,7 @@ AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模�
 
 > **v1.12.0 新增**　实时协助支持 Windows，macOS 为实验版，Linux 尚未验证。
 
-在「设置 → 总管家 → 基础与模型」选好视觉模型，从管家私聊左下方的星光指针开启[实时协助](docs/product/18-Butler任务系统.md#实时协助)。在 Windows 上，选择要共享的窗口或显示器，输入「圈出余位最少的场次」。配置语音模型后，也可以直接说出指令。
+在「设置 → 总管家 → 基础与模型」选好视觉模型，从管家私聊左下方的星光指针开启[实时协助](./docs/product/08-实时协助.md)。在 Windows 上默认从主屏开始，助手可以在启动时接入的显示器之间切换。若只想共享一个窗口或一块屏幕，再点星光指针选择「切换共享范围」。输入「圈出余位最少的场次」。配置语音模型后，也可以直接说出指令。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/assist-dark.png" />
@@ -161,7 +161,7 @@ cargo test --manifest-path src-tauri/Cargo.toml  # 运行后端测试
 
 ## 文档
 
-[产品功能总览](docs/product/README.md) · [首次使用引导](docs/product/23-首次使用引导.md) · [Agent 与 ACP 集成](docs/product/11-ACP集成.md) · [AI 管家系统](docs/product/18-Butler任务系统.md) · [凭据保险箱](docs/product/22-凭据保险箱.md) · [定时任务](docs/product/09-定时任务.md) · [能力市场](docs/product/24-能力页.md) · [应用与 MCP](docs/product/04-MCP工具系统.md) · [GitHub 能力包](docs/product/21-GitHub插件包.md) · [插件系统](docs/product/10-插件系统.md) · [制品预览与执行](docs/product/06-制品预览与执行.md) · [数据与同步](docs/product/15-数据存储.md)
+[产品功能总览](docs/product/README.md) · [实时协助（CUA）](./docs/product/08-实时协助.md) · [首次使用引导](./docs/product/01-首次使用引导.md) · [Agent 与 ACP 集成](./docs/product/04-模型与提供商/Agent与ACP.md) · [AI 管家系统](./docs/product/07-管家系统.md) · [凭据保险箱](./docs/product/22-凭据保险箱.md) · [定时任务](./docs/product/09-定时任务.md) · [能力系统](./docs/product/05-能力系统.md) · [插件系统](./docs/product/14-插件系统.md) · [制品预览与执行](./docs/product/13-制品预览与执行.md) · [数据与同步](./docs/product/25-会员服务与跨设备同步.md)
 
 ## 致谢
 

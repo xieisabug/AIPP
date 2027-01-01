@@ -51,7 +51,7 @@ Saturday’s used book fair has to move indoors. Tell the group, “We can fit 6
 
 ## Use models and local agents on the same project
 
-Connect OpenAI, Anthropic, DeepSeek, Gemini, Ollama and other providers. AIPP also works with local installations of Codex, Claude Code, Cursor, OpenCode, Pi, Kiro and Antigravity, plus other agents through [ACP](docs/product/11-ACP集成.md).
+Connect OpenAI, Anthropic, DeepSeek, Gemini, Ollama and other providers. AIPP also works with local installations of Codex, Claude Code, Cursor, OpenCode, Pi, Kiro and Antigravity, plus other agents through [ACP](./docs/product/04-模型与提供商/Agent与ACP.md).
 
 With agents that support Plan mode, review the proposal and request changes before execution. Expand file diffs and terminal output in the conversation. The workspace sidebar shows the Git branch and pending changes and lets you draft a commit message. Models, approval options and commands depend on the agent.
 
@@ -65,7 +65,7 @@ With agents that support Plan mode, review the proposal and request changes befo
 - **Quick questions.** Press `Ctrl+Shift+I` to open Ask and paste text or drop in a file. Read the current answer, inspect tool calls in the activity view, or open the full conversation to follow up.
 - **Long conversations.** Fork a thread to explore another idea, use `/compact` to condense context, and inspect token and cache usage. Export chats to Markdown, Word, PDF or PNG.
 - **Tables and Office files.** View tables full screen, copy selected cells, or export to Excel or CSV. In Office preview, attach edits to Word passages, Excel ranges or the current slide. The assistant saves the result as a new copy.
-- **Pages and diagrams.** Preview HTML, React, Vue and Mermaid as [Artifacts](docs/product/06-制品预览与执行.md). Ask for several options, switch between interactive previews, then select one and add feedback.
+- **Pages and diagrams.** Preview HTML, React, Vue and Mermaid as [Artifacts](./docs/product/13-制品预览与执行.md). Ask for several options, switch between interactive previews, then select one and add feedback.
 
 ## Give assistants apps and skills
 
@@ -76,7 +76,7 @@ On desktop, open **Settings → Capabilities → Discover** to search apps and s
   <img alt="The Discover page features Papercraft, topic collections and separate rankings for apps and skills" src="docs/readme/capabilities-light.png" width="100%" />
 </picture>
 
-- Check connection status and pending updates under Installed. Type `/` in chat to find skills. Add a custom MCP server or install a [GitHub capability bundle](docs/product/21-GitHub插件包.md) that includes tools and skills.
+- Check connection status and pending updates under Installed. Type `/` in chat to find skills. Add a custom MCP server or install a [GitHub capability bundle](./docs/product/05-能力系统.md#能力包) that includes tools and skills.
 - Grant individual connections and skills to regular assistants. In Butler mode, assistants have access to globally enabled capabilities. Tool calls remain subject to the applicable review rules.
 - Open Settings → Plugins to change themes and avatars or extend message rendering, shortcuts and background behavior.
 
@@ -88,7 +88,7 @@ On desktop, open **Settings → Capabilities → Discover** to search apps and s
 | Run a script hourly and pass its output to a connected MCP tool. | **Automation** — Review and authorize fixed steps, waits and success conditions. Runs without a model call. |
 | Tell me which job failed when a GitLab pipeline breaks. | **Webhook** — Connect to a membership service with Webhook support. The assistant on the device that created the webhook processes the event and sends you a direct message. |
 
-[Scheduled tasks](docs/product/09-定时任务.md) run on your device. Open the run history to see what was delivered, which runs stayed quiet and why a run failed.
+[Scheduled tasks](./docs/product/09-定时任务.md) run on your device. Open the run history to see what was delivered, which runs stayed quiet and why a run failed.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/schedule-dark.png" />
@@ -101,7 +101,7 @@ Chats and settings stay on your device by default. Requests to cloud models and 
 
 - **Credential Vault.** Assistants use placeholders such as `<vault:github_token>`. AIPP checks authorization, substitutes the value at execution time and masks it in tool results. Approve network use per site or local command use per credential and session. Local file operations and external stdio programs require approval each time they use a credential.
 - **Encrypted sync.** Use an AIPP member space (invite-only beta) or [host your own server](sync-server). Encrypted spaces protect chats, settings and selected credentials on your device before upload. Back up your space key separately. Resetting your password cannot recover it. Migrate older self-hosted spaces to encrypt all synced records. Standalone attachment files are not uploaded automatically.
-- **Android and Feishu.** Chat on [Android](docs/product/20-移动导航与预览.md) or pair your phone with a computer on the same network using a QR code. Once messaging is authorized, continue desktop chats and Butler direct messages on Android. Approvals stay on the computer. The experimental [Feishu integration](docs/product/19-飞书集成.md) supports direct messages, linked groups and interactive cards.
+- **Android and Feishu.** Chat on [Android](./docs/product/17-移动导航与预览.md) or pair your phone with a computer on the same network using a QR code. Once messaging is authorized, continue desktop chats and Butler direct messages on Android. Approvals stay on the computer. The experimental [Feishu integration](./docs/product/10-飞书集成.md) supports direct messages, linked groups and interactive cards.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/vault-dark.png" />
@@ -112,7 +112,7 @@ Chats and settings stay on your device by default. Requests to cloud models and 
 
 > **New in v1.12.0** — Live assistance is available on Windows, experimental on macOS, and unverified on Linux.
 
-Choose a vision model in the Butler settings. In a direct chat, select the sparkling pointer at the bottom left to start [live assistance](docs/product/18-Butler任务系统.md#实时协助). On Windows, share a window or display, then type “Circle the session with the fewest places left.” Configure a speech model to give the same instruction by voice.
+Choose a vision model in the Butler settings. In a direct chat, select the sparkling pointer at the bottom left to start [live assistance](./docs/product/08-实时协助.md). On Windows, sharing starts on the primary display and the assistant can switch between connected displays. To limit sharing to one display or window, select the pointer again and change the sharing scope. Type “Circle the session with the fewest places left.” Configure a speech model to give the same instruction by voice.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/assist-dark.png" />
@@ -161,7 +161,7 @@ cargo test --manifest-path src-tauri/Cargo.toml  # Backend tests
 
 ## Documentation
 
-[Product Docs](docs/product/README.md) · [First-Run Onboarding](docs/product/23-首次使用引导.md) · [Agents & ACP](docs/product/11-ACP集成.md) · [Butler System](docs/product/18-Butler任务系统.md) · [Credential Vault](docs/product/22-凭据保险箱.md) · [Scheduled Tasks](docs/product/09-定时任务.md) · [Capabilities](docs/product/24-能力页.md) · [Apps & MCP](docs/product/04-MCP工具系统.md) · [GitHub Bundles](docs/product/21-GitHub插件包.md) · [Plugins](docs/product/10-插件系统.md) · [Artifacts](docs/product/06-制品预览与执行.md) · [Storage & Sync](docs/product/15-数据存储.md)
+[Product Docs](docs/product/README.md) · [Live Assistance (CUA)](./docs/product/08-实时协助.md) · [First-Run Onboarding](./docs/product/01-首次使用引导.md) · [Agents & ACP](./docs/product/04-模型与提供商/Agent与ACP.md) · [Butler System](./docs/product/07-管家系统.md) · [Credential Vault](./docs/product/22-凭据保险箱.md) · [Scheduled Tasks](./docs/product/09-定时任务.md) · [Capabilities](./docs/product/05-能力系统.md) · [Plugins](./docs/product/14-插件系统.md) · [Artifacts](./docs/product/13-制品预览与执行.md) · [Storage & Sync](./docs/product/25-会员服务与跨设备同步.md)
 
 ## Acknowledgments
 

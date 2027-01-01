@@ -245,7 +245,7 @@ ACP `Pending` 只有在明确需要用户确认时显示为等待；普通运行
 
 ### 文档与验证
 
-- [x] 更新产品文档 `docs/product/11-ACP集成.md`。
+- [x] 更新产品文档 `docs/product/04-模型与提供商/Agent与ACP.md`。
 - [x] `npx tsc --noEmit` 通过。
 - [ ] `npm run build` 通过。
 - [ ] `npx vitest run src/components/McpToolCall.test.tsx` 通过。

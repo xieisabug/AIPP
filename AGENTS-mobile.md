@@ -11,7 +11,7 @@
 - 未接入 MobileShell 的独立窗口仍须逐项评估移动兼容性，不能直接开放桌面窗口入口。
 - 移动端使用 `src/mobile/MobileShell.tsx` 的单 WebView 导航，已接入聊天、设置、收藏与受限预览；页面保留挂载以保留聊天订阅和输入。
 - 移动端优化规划见 `docs/mobile-optimization-prd.md`。
-- 内置搜索工具提供移动可用的 `search_http`（Tavily / Brave / SearXNG，显式配置服务）和 `fetch_url`；`search_web` 仍仅限桌面浏览器。配置与错误边界见 `docs/product/04-MCP工具系统.md`。
+- 内置搜索工具提供移动可用的 `search_http`（DeepSeek / Tavily / Brave / SearXNG，显式配置服务）和 `fetch_url`；`search_web` 仅在桌面提供。配置与错误边界见 [内置搜索](./docs/product/06-内置工具.md)。
 
 ## 平台与构建
 
@@ -23,7 +23,7 @@
 - **真机名称匹配**：Tauri/cargo-mobile2 按 `dumpsys bluetooth_manager` 中的 `name:` 匹配真机，不能把 `ro.product.model` 型号当作设备名。脚本按同一规则读取，菜单同时显示型号；推荐自动化调用传序列号，由脚本转换成匹配名称。
 - **启动差异**：移动端启动时 Rust 侧只创建 `chat_ui` 一个窗口（`src-tauri/src/lib.rs` 中移动端分支），桌面端会预创建多个隐藏窗口。
 - **能力配置**：移动端权限在 `src-tauri/capabilities/mobile.json`（与桌面端 `migrated.json` 分离）。修改移动端可用的 Tauri API 时必须更新此文件，且注意 fs scope 不要无限制放开。
-- **Android 原生配置**：`src-tauri/gen/android/app/src/main/AndroidManifest.xml` 当前声明 `INTERNET` 权限，Activity 已配置 `windowSoftInputMode="adjustResize"`；尚无 deep link、系统分享接收（ACTION_SEND）和拍照（ACTION_IMAGE_CAPTURE）intent-filter。`POST_NOTIFICATIONS` 由 `tauri-plugin-notification` 自带 Manifest 合并进入最终清单（见 `app/build/intermediates/merged_manifest/**/AndroidManifest.xml`），但仓库内没有运行时请求权限的代码。应用为 `singleTask`，任何新增原生入口都必须同时处理冷启动 intent 与 `MainActivity.onNewIntent`，不能只接一头。修改原生权限与入口时需同步检查 Manifest、Tauri capability 和 Android 生命周期行为。
+- **Android 原生配置**。`src-tauri/gen/android/app/src/main/AndroidManifest.xml` 声明网络、网络状态、唤醒锁、相机和通知权限。Android 13 及以上的通知运行时请求见 `MobileNativePlugin.kt`。Activity 以 `singleTask` 和 `adjustResize` 运行，接收 `ACTION_SEND` 和 `ACTION_SEND_MULTIPLE` 分享。`IMAGE_CAPTURE` 在 `<queries>` 中用于查找外部拍照应用。新增入口同时检查冷启动、`MainActivity.onNewIntent`、Manifest、Tauri capability 与生命周期。
 - **HTTPS 初始化**：reqwest 0.13 的 Android 系统证书校验依赖 `MainActivity.onWebViewCreate` 调用 JNI 初始化，以及 Gradle 按 Cargo.lock 中的 `rustls-platform-verifier-android` 版本从上游固定的 Maven 归档提交引入同版 AAR；缺少初始化会使请求线程 panic。更新依赖时须同步检查这条链路及 ProGuard 保留规则。
 
 ### Android 发布包
@@ -57,7 +57,7 @@ GitHub Actions 的 Release 工作流为 ARM64 手机生成 `AIPP-<tag>-android-a
 - 返回顺序（`window.__aippMobileBack`）：先对最上层打开的面板（`role=dialog/alertdialog/menu/listbox` 且 `data-state=open`，或 `[data-mobile-panel]`）派发 Escape；再调用当前页通过 `registerMobileBackHandler(route, fn)` 注册的处理器（返回 true 即消费）；最后弹出页面栈。设置页不记录分区历史，返回（系统返回与顶栏图标一致）直接退出设置页，离开前经过 `configLeaveGuard`（确认后用 `popMobile()` 出栈）。
 - 会话详情使用全宽右侧 Sheet，复用 `ChatSidebarContent` 四区块，不创建 WebView。制品预览返回和上下文文件预览关闭后恢复详情及滚动位置；切换会话清除待恢复状态。插件仅使用通过移动命令校验的能力，空态和原始失败原因在面板内展示。
 - `handleBackNavigation=false` 禁用 Wry 后注册的默认返回回调。原生 IPC 在 `setContentView` 边界替换为校验主框架与来源的 WebMessageListener：Wry 的 `onWebViewCreate` 早于旧 IPC 注册，不能在该早期回调中完成替换。
-- 受限预览契约见 `docs/product/20-移动导航与预览.md`。预览 runtime 以独立 bundle 运行在不含 allow-same-origin 的 iframe 中，不得添加 Tauri 或宿主凭据桥接。
+- 受限预览契约见 `docs/product/17-移动导航与预览.md`。预览 runtime 以独立 bundle 运行在不含 allow-same-origin 的 iframe 中，不得添加 Tauri 或宿主凭据桥接。
 
 ### 3. 视口与触控（P0-2/P0-3 已落地基础设施，改动时注意）
 

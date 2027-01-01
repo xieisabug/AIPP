@@ -46,7 +46,7 @@
 
 ## 2026-11-05 补齐 HTTP 搜索与状态恢复
 
-- 新增独立 `search_http`，支持 Tavily、Brave、SearXNG；手机不再依赖外部 HTTP MCP 才能进行搜索。服务显式选择，失败不换 provider。配置与限制见 [MCP 工具系统](product/04-MCP工具系统.md)。
+- 新增独立 `search_http`，支持 Tavily、Brave、SearXNG；手机不再依赖外部 HTTP MCP 才能进行搜索。服务显式选择，失败不换 provider。配置与限制见 [MCP 工具系统](./product/05-能力系统.md#mcp-运行机制)。
 - OnePlus 6（Android 11/API 30，WebView 156.0.8078.47）保留数据覆盖安装最终 arm64 debug APK。SHA-256：`5d7d55e653b1273393a7ab21f06828d82761eea62b63df77e04afc506f69d43e`。
 - 手机原生通道连接受控 HTTP 服务，三 provider 请求格式和结果、401、429、无效 JSON、超时和空结果共 8 项通过。随后连接临时官方 SearXNG 2026.11.5-adbf160ff，关键词 `Rust programming language` 返回 5 条真实公网结果，部分上游失败正确标为 `partial=true`。Tavily/Brave 真实账号计费与配额未验证，协议测试不等于真实账号验收。
 - 公共 SearXNG 实例首次请求返回 429，未重试；真实成功证据来自独立临时实例。测试容器已删除，端口反向转发和手机搜索配置已恢复。

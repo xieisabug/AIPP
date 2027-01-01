@@ -7,7 +7,7 @@
 ### 收尾：全量验证与文档同步 —— 完成
 
 - 最终验证：客户端 `cargo test sync::tests` 23 passed（含 C12 keyring、C13 白名单）；服务端 pytest 26 passed；前端 `npm run build` 通过。
-- 文档同步：`AGENTS.md` Critical Features 新增 Self-Hosted Data Sync 条目、架构章节补 `sync.rs`；`docs/product/15-数据存储.md` 自建同步章节更新为当前行为。
+- 文档同步：`AGENTS.md` Critical Features 新增 Self-Hosted Data Sync 条目、架构章节补 `sync.rs`；`docs/product/24-数据存储.md` 自建同步章节更新为当前行为。
 - 计划全部 P0~P4 项完成。遗留说明：
   - C10 中期/长期项（写后 hook 直接入队、updated_time 增量索引）按计划属后续迭代。
   - Docker 镜像构建未实测（本机 Docker 守护进程未运行），Dockerfile/alembic 已静态验证 + 迁移实测。
