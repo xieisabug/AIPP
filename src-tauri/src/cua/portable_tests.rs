@@ -32,6 +32,8 @@ fn action(id: &str) -> Action {
 fn locate(name: &str) -> Request {
     Request::Locate {
         point: node().center, expected_click: Some(name.into()),
+        #[cfg(windows)]
+        visual_click: false,
         #[cfg(target_os = "macos")]
         focus_window: None,
     }

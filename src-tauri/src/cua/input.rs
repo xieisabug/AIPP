@@ -95,9 +95,12 @@ impl Worker {
                 let mut target = None;
                 while let Some((request, ticket, response)) = rx.blocking_recv() {
                     let reply = match request {
-                        Request::Locate { point, expected_click } => {
+                        Request::Locate { point, expected_click, visual_click } => {
                             target = None;
-                            unsafe { Target::locate_for_action(&source, uia.as_ref(), point, &ticket, expected_click.as_deref()) }.map(|found| {
+                            unsafe {
+                                Target::locate_for_action(&source, uia.as_ref(), point, &ticket,
+                                    expected_click.as_deref(), visual_click)
+                            }.map(|found| {
                                 let reply = Reply::Located {
                                     id: found.id.clone(),
                                     name: found.name.clone(),
@@ -266,13 +269,14 @@ impl Target {
         point: [i32; 2],
         ticket: &Ticket,
         expected: Option<&str>,
+        visual_click: bool,
     ) -> Result<Self, &'static str> {
         let first = Self::locate(source, uia, point, ticket)?;
         let Some(expected) = expected else { return Ok(first) };
         let document = |target: &Self| target.element.as_ref().is_some_and(|el|
             el.CurrentControlType().is_ok_and(|id| id == UIA_DocumentControlTypeId));
         if !document(&first) {
-            if !target_matches(expected, &first.name) {
+            if !first.accepts_name(expected, visual_click) {
                 diag::record(ticket.version, "target_mismatch", &[]);
                 super::replay::save(ticket.version, "target_changed", || serde_json::json!({
                     "check": "name", "expected": expected, "actual": first.name, "point": point,
@@ -293,7 +297,7 @@ impl Target {
                 ("attempt", index as u64 + 1), ("document", still_document as u64),
                 ("matched", (next.name.trim() == expected.trim()) as u64),
             ]);
-            if first.accept_child(&next, expected, still_document)? {
+            if first.accept_child(&next, expected, still_document, visual_click)? {
                 return Ok(next);
             }
         }
@@ -302,14 +306,20 @@ impl Target {
         Ok(first)
     }
 
-    fn accept_child(&self, next: &Self, expected: &str, document: bool) -> Result<bool, &'static str> {
+    fn accepts_name(&self, expected: &str, visual_click: bool) -> bool {
+        // Only the initial model label is advisory. verify() still checks the
+        // actual control name captured here for changes before dispatch.
+        visual_click || target_matches(expected, &self.name)
+    }
+
+    fn accept_child(&self, next: &Self, expected: &str, document: bool, visual_click: bool) -> Result<bool, &'static str> {
         if self.root != next.root || self.pid != next.pid || self.identity != next.identity
             || self.point != next.point || self.rev != next.rev {
             return Err("重新定位时目标窗口或位置已变化，未点击");
         }
         if document && self.name == next.name { return Ok(false); }
         if document || next.name.trim().is_empty() || expected.trim().is_empty()
-            || !target_matches(expected, &next.name) {
+            || !next.accepts_name(expected, visual_click) {
             return Err("重新定位的控件与预期名称不符，未点击");
         }
         Ok(true)
@@ -348,10 +358,17 @@ impl Target {
         Ok(())
     }
 
-    unsafe fn keyboard_target(&self, uia: Option<&IUIAutomation>) -> bool {
-        if !self.focus_verified(uia) { return false; }
-        // A known edit must still own focus, including between Unicode input batches.
-        !self.edit || self.element.as_ref().is_some_and(|el|
+    unsafe fn keyboard_target(&self, uia: Option<&IUIAutomation>, action: &Action) -> bool {
+        self.focus_verified(uia) && self.edit_focus_valid(action)
+    }
+
+    unsafe fn edit_focus_valid(&self, action: &Action) -> bool {
+        if !self.edit { return true; }
+        if action.kind == Kind::Key && action.value.as_deref().is_some_and(native::window_command) {
+            return true;
+        }
+        // Recheck before each Unicode input batch as well as editing shortcuts.
+        self.element.as_ref().is_some_and(|el|
             el.CurrentHasKeyboardFocus().is_ok_and(|active| active.as_bool()))
     }
 
@@ -507,36 +524,29 @@ impl Target {
                     }
                     std::thread::sleep(Duration::from_millis(40));
                 }
-                if is_focused_password(uia) {
-                    return Err("密码框需要手动操作");
-                }
-                if !self.keyboard_target(uia) {
-                    diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
-                    return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
-                }
-                diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, || fg_valid() && self.keyboard_target(uia)) { ok } else { unknown });
             }
             Kind::Key => {
                 if source.window.is_some() && action.value.as_deref().is_some_and(native::start_key) {
                     return Err("仅共享窗口时无法打开系统开始菜单");
                 }
-                if is_focused_password(uia) {
-                    return Err("密码框需要手动操作");
-                }
-                if !self.keyboard_target(uia) {
-                    diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
-                    return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
-                }
-                diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, || fg_valid() && self.keyboard_target(uia)) { ok } else { unknown });
             }
-            _ => {}
+            _ => {
+                diag::record(ticket.version, "pointer", &[]);
+                let submitted = native::pointer(action, source, self.point, fg_valid);
+                return Ok(if submitted { ok } else { unknown });
+            }
         }
 
-        diag::record(ticket.version, "pointer", &[]);
-        let submitted = native::pointer(action, source, self.point, fg_valid);
-        Ok(if submitted { ok } else { unknown })
+        if is_focused_password(uia) {
+            return Err("密码框需要手动操作");
+        }
+        if !self.keyboard_target(uia, action) {
+            diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
+            return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
+        }
+        diag::record(ticket.version, "keyboard", &[]);
+        let sent = native::keyboard(action, || fg_valid() && self.keyboard_target(uia, action));
+        Ok(if sent { ok } else { unknown })
     }
 }
 

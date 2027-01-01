@@ -58,6 +58,10 @@ fn test_cua_native_uia_only_own_edit() {
             let target = Target::locate(&source, Some(&uia), [80, 60], &ticket).expect("AIPP workspace target");
             assert_eq!(target.root, handle);
             assert!(uia.CompareElements(target.element.as_ref().unwrap(), &element).unwrap().as_bool());
+            assert!(target.edit);
+            let key = Action { kind: Kind::Key, target_id: target.id.clone(), value: Some("Win".into()), to: None };
+            assert!(target.edit_focus_valid(&key));
+            assert!(!target.keyboard_target(Some(&uia), &key), "an inactive window must still fail");
             assert!(write_empty_edit(&element, "cancel", || false).is_none());
             let action = Action {
                 kind: Kind::Type,
@@ -65,6 +69,7 @@ fn test_cua_native_uia_only_own_edit() {
                 value: Some("测试421".into()),
                 to: None,
             };
+            assert!(!target.edit_focus_valid(&action));
             let started = Instant::now();
             let written = target.act(&source, Some(&uia), &action, &ticket).expect("visible edit");
             assert!(matches!(written, Reply::Applied("已核对输入内容")));
@@ -176,24 +181,50 @@ fn test_cua_aipp_approval_controls_need_separate_confirmation() {
 }
 
 #[test]
+fn test_cua_explorer_detail_column_does_not_block_window_commands() {
+    let column = Target {
+        id: String::new(), name: "修改日期".into(), point: [1088, 777], root: 1, pid: 123,
+        identity: None, element: None, edit: true, rev: 1, created: Instant::now(),
+    };
+    let action = |kind, value: &str| Action {
+        target_id: column.id.clone(), kind, value: Some(value.into()), to: None,
+    };
+    // No UIA element available to prove edit focus. This check never dispatches input.
+    unsafe {
+        for key in ["Win", "Tab", "F5", "Alt+D", "Ctrl+L", "Enter", "Down"] {
+            assert!(column.edit_focus_valid(&action(Kind::Key, key)), "{key}");
+        }
+        assert!(!column.edit_focus_valid(&action(Kind::Type, "Win")));
+        assert!(!column.edit_focus_valid(&action(Kind::Key, "Ctrl+V")));
+    }
+}
+
+#[test]
 fn test_cua_document_refinement_rejects_wrong_window_point_or_button() {
     let target = |name: &str| Target {
         id: String::new(), name: name.into(), point: [30, 40], root: 1, pid: 123,
         identity: Some((123, 1)), element: None, edit: false, rev: 1, created: Instant::now(),
     };
     let document = target("网页标题");
-    assert_eq!(document.accept_child(&document, "点赞", true), Ok(false));
+    assert_eq!(document.accept_child(&document, "点赞", true, false), Ok(false));
     for name in ["点赞", "投币", "确定"] {
-        assert_eq!(document.accept_child(&target(name), name, false), Ok(true));
+        assert_eq!(document.accept_child(&target(name), name, false, false), Ok(true));
     }
-    assert!(document.accept_child(&target("付款"), "点赞", false).is_err());
-    assert!(document.accept_child(&target(""), "", false).is_err());
+    assert!(document.accept_child(&target("付款"), "点赞", false, false).is_err());
+    assert!(document.accept_child(&target(""), "", false, false).is_err());
+    for actual in ["桌面", "开始"] {
+        let hit = target(actual);
+        assert!(hit.accepts_name("搜索", true));
+        assert!(!hit.accepts_name("搜索", false));
+        assert_eq!(document.accept_child(&hit, "搜索", false, true), Ok(true));
+        assert!(document.accept_child(&hit, "搜索", false, false).is_err());
+    }
     let mut next = target("点赞");
     next.root += 1;
-    assert!(document.accept_child(&next, "点赞", false).is_err());
+    assert!(document.accept_child(&next, "点赞", false, true).is_err());
     next.root -= 1;
     next.point[0] += 1;
-    assert!(document.accept_child(&next, "点赞", false).is_err());
+    assert!(document.accept_child(&next, "点赞", false, true).is_err());
 }
 
 #[test]

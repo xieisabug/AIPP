@@ -119,6 +119,7 @@ pub(super) struct Step {
     pub next: Arc<Frame>,
     pub pinned: bool,
     pub recheck_click: bool,
+    pub click_name_mismatch: bool,
 }
 
 pub(super) fn click_change(before: &Frame, after: &Frame, point: [i32; 2], submitted: Instant) -> Option<bool> {
@@ -139,17 +140,17 @@ pub(super) async fn apply_step(
     let kind = spec.action.kind;
     let outcome = tools::execute_act(app.clone(), worker.clone(), version, frame, spec, motion.as_deref_mut()).await;
     let pinned = motion.as_ref().is_some_and(|retry| retry.pinned);
-    let (summary, submitted, point) = {
+    let (applied, submitted, point) = {
         let mut d = runtime.0.lock().await;
         d.session.check(version, Phase::Active)?;
         let live = d.live.as_mut().ok_or("共享已结束")?;
         match outcome {
-            Ok(text) => {
-                live.task.ledger.record(text.clone());
+            Ok(applied) => {
+                live.task.ledger.record(applied.summary.clone());
                 let pt = live.task.last_point.map_or([0, 0], |(_, point)| point);
                 let at = Instant::now();
                 live.task.last_point = Some((at, pt));
-                (text, at, pt)
+                (applied, at, pt)
             }
             Err("foreground_required") => {
                 live.task.needs_foreground = true;
@@ -173,21 +174,25 @@ pub(super) async fn apply_step(
     if pinned && !next_frame.after_at(point, submitted) {
         return Err("动态画面操作已提交，未收到操作后的新画面，已暂停，请核对结果".into());
     }
-    let mut feedback = format!("已提交：{summary}");
-    let mut recheck_click = false;
+    let mut feedback = format!("已提交：{}", applied.summary);
+    let click_name_mismatch = applied.click_name_mismatch;
+    let mut recheck_click = click_name_mismatch;
     if kind == Kind::Click {
         let changed = click_change(before, &next_frame, point, submitted);
         super::diagnostics::record(version, "click_observed", &[
             ("fresh", changed.is_some() as u64), ("patch_changed", (changed == Some(true)) as u64),
         ]);
-        recheck_click = changed != Some(true);
+        recheck_click |= changed != Some(true);
         feedback.push_str(match changed {
             Some(true) => "，落点附近有变化，请核对实际状态",
             Some(false) => "，落点附近未见明显变化，请核对原图并重新定位，不要原位重复点击",
             None => "，尚未取到点击后的新画面，效果未知，请先核对，不要重复点击",
         });
     }
-    Ok(Step { feedback, next: next_frame, pinned, recheck_click })
+    if click_name_mismatch {
+        feedback.push_str("。实际控件与预期名称不同，本批后续动作未执行，请根据新截图继续。");
+    }
+    Ok(Step { feedback, next: next_frame, pinned, recheck_click, click_name_mismatch })
 }
 
 pub fn foreground_granted(live: &super::live::Live) -> bool {

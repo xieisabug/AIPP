@@ -91,6 +91,26 @@ pub(super) fn start_key(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("win")
 }
 
+/// A point inside the focused item can hit an unrelated UIA Edit (e.g. an
+/// Explorer detail column). Window commands don't need that Edit to own focus.
+pub(super) fn window_command(value: &str) -> bool {
+    let Some(keys) = chord(value) else { return false };
+    let Some((&key, modifiers)) = keys.split_last() else { return false };
+    let ctrl = modifiers.contains(&VK_CONTROL);
+    let alt = modifiers.contains(&VK_MENU);
+    let shift = modifiers.contains(&VK_SHIFT);
+    match key {
+        VK_LWIN | VK_ESCAPE | VK_TAB | VK_RETURN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
+        | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => true,
+        VK_BACK | VK_DELETE | VK_SPACE => false,
+        VK_INSERT => !shift, // Shift+Insert pastes.
+        VK_V | VK_X | VK_Y | VK_Z if ctrl => false, // Paste, cut, redo, undo.
+        _ if (VK_F1.0..=VK_F12.0).contains(&key.0) => true,
+        // Bare/shifted printable keys and AltGr (Ctrl+Alt) can insert text.
+        _ => ctrl != alt,
+    }
+}
+
 pub fn chord(value: &str) -> Option<Vec<VIRTUAL_KEY>> {
     if !super::shortcuts::allowed(value, false) { return None; }
     if start_key(value) {

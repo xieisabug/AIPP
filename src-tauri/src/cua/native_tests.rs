@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn test_window_commands_do_not_require_an_edit_at_the_focus_point() {
+    for key in [
+        " Win ", "Esc", "Escape", "Tab", "Shift+Tab", "Enter", "Return", "Ctrl+Enter",
+        "Home", "End", "PageUp", "PgUp", "PageDown", "PgDn", "Left", "Right", "Up",
+        "Down", "Ctrl+Left", "Shift+End", "Ctrl+A", "Control + L", "Ctrl+F", "Alt+D",
+        "Alt+Left", "Ctrl+Shift+P", "Ctrl+Tab", "Ctrl+/", "Insert", "Ctrl+Ins",
+    ] {
+        assert!(window_command(key), "{key}");
+    }
+    for number in 1..=12 {
+        assert!(window_command(&format!("F{number}")));
+    }
+    for key in [
+        "a", "Shift+A", "7", "Space", "Shift+/", "Minus", "Ctrl+Alt+Q", "Backspace",
+        "Delete", "Shift+Del", "Ctrl+Backspace", "Ctrl+V", "Ctrl+Shift+V", "Shift+Insert",
+        "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Win+R", "Alt+Tab", "Ctrl+Alt+Delete", "",
+    ] {
+        assert!(!window_command(key), "{key}");
+    }
+}
+
+#[test]
 fn test_cua_physical_pointer_negative_monitor_and_drag() {
     assert_eq!(normalize(-1920, -1920, 3840), Some(8));
     assert_eq!(normalize(1920, -1920, 3840), None);

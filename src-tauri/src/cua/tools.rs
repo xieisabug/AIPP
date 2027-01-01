@@ -420,14 +420,19 @@ pub async fn stream_overlay(
     Ok("已在屏幕上标出".into())
 }
 
-pub async fn execute_act(
+pub(super) struct AppliedAction {
+    pub summary: String,
+    pub click_name_mismatch: bool,
+}
+
+pub(super) async fn execute_act(
     app: AppHandle,
     worker: Arc<Worker>,
     version: Version,
     frame: Arc<Frame>,
     spec: ActSpec,
     motion: Option<&mut Motion>,
-) -> Result<String, &'static str> {
+) -> Result<AppliedAction, &'static str> {
     super::replay::save(version, "action_request", || {
         let b = frame.transform.bounds;
         json!({
@@ -439,7 +444,9 @@ pub async fn execute_act(
     });
     // Capture every exit, including checks before the native worker sees a request.
     let result = execute_checked(app, worker, version, frame, spec, motion).await;
-    super::replay::save(version, "action_result", || json!({"result": result}));
+    super::replay::save(version, "action_result", || json!({
+        "result": result.as_ref().map(|action| &action.summary),
+    }));
     result
 }
 
@@ -452,6 +459,12 @@ fn review_required(kind: Kind, name: &str) -> bool {
      "send", "submit", "delete", "confirm", "publish"].iter().any(|s| label.contains(s))
 }
 
+fn confirm_mismatched_click(action: &Action, requested: &str, actual: &str) -> bool {
+    [requested, actual].iter().any(|name| {
+        input::is_sensitive(action, name) || review_required(action.kind, name)
+    })
+}
+
 async fn execute_checked(
     app: AppHandle,
     worker: Arc<Worker>,
@@ -459,7 +472,7 @@ async fn execute_checked(
     frame: Arc<Frame>,
     mut spec: ActSpec,
     mut motion: Option<&mut Motion>,
-) -> Result<String, &'static str> {
+) -> Result<AppliedAction, &'static str> {
     let runtime = app.state::<Runtime>();
     let (ticket, source, scale) = {
         let mut desktop = runtime.0.lock().await;
@@ -513,9 +526,14 @@ async fn execute_checked(
     let hint_to = spec.action.to;
     let implicit = matches!(kind, Kind::Key | Kind::Type) && hint_pt.is_none() && target_query.is_none();
     let (resolved_point, resolved_to, resolved_name, snapped, exact, exact_to) = tokio::task::spawn_blocking(move || {
-        let matched = target_query
-            .as_deref()
-            .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, Some(kind), hint_pt));
+        let matched = target_query.as_deref().and_then(|q| {
+            let node = ui_tree::resolve_target(&src_for_resolve, bounds, q, Some(kind), hint_pt)?;
+            // Don't redirect a visual click to a different, loosely related control.
+            if cfg!(windows) && kind.is_click() && hint_pt.is_some() && !input::target_matches(q, &node.name) {
+                return None;
+            }
+            Some(node)
+        });
         let matched_to = to_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, None, hint_to));
@@ -605,10 +623,12 @@ async fn execute_checked(
     );
     // Preserve the original name even when the resolver chose a fuzzy match.
     let expected_click = spec.target.clone().filter(|name| !name.trim().is_empty() &&
-        matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick
-            | Kind::Drag | Kind::Focus | Kind::Type));
+        (kind.is_click() || matches!(kind, Kind::Drag | Kind::Focus | Kind::Type)));
+    let visual_click = cfg!(windows) && kind.is_click() && hint_pt == Some(point);
     let locate = Request::Locate {
         point, expected_click,
+        #[cfg(windows)]
+        visual_click,
         #[cfg(target_os = "macos")]
         focus_window: implicit.then(|| spec.focus.map_or(0, |focus| focus.window)),
     };
@@ -628,7 +648,16 @@ async fn execute_checked(
         }
     };
     diag::record(ticket.version, "located", &[("elapsed_ms", started.elapsed().as_millis() as u64)]);
-    let confirm_aipp = aipp && input::needs_aipp_confirmation(&spec.action, &uia_name);
+    let requested = spec.target.as_deref().unwrap_or_default();
+    let mismatch = visual_click && !requested.trim().is_empty() && !input::target_matches(requested, &uia_name);
+    if mismatch {
+        diag::record(version, "visual_click_name_mismatch", &[]);
+        super::replay::save(version, "visual_click", || json!({
+            "expected": requested, "actual": uia_name, "point": point,
+        }));
+    }
+    let confirm_aipp = aipp && (input::needs_aipp_confirmation(&spec.action, &uia_name)
+        || (mismatch && input::needs_aipp_confirmation(&spec.action, requested)));
     let display_name = if !uia_name.is_empty() { uia_name } else { resolved_name };
     spec.action.target_id = id;
     if !input::valid_args(&spec.action) {
@@ -636,7 +665,11 @@ async fn execute_checked(
         finish_step(&app, ticket.version, false, Some(reason)).await;
         return Err(reason);
     }
-    let sensitive = input::is_sensitive(&spec.action, &display_name);
+    let sensitive = if mismatch {
+        confirm_mismatched_click(&spec.action, requested, &display_name)
+    } else {
+        input::is_sensitive(&spec.action, &display_name)
+    };
     let candidate = motion.as_ref().and_then(|_| motion::Target::new(&spec, point, surface, &display_name, aipp));
     if changed && !motion.as_deref_mut().zip(candidate.as_ref())
         .is_some_and(|(retry, target)| retry.pin(target, point_frame, &located_frame)) {
@@ -649,7 +682,10 @@ async fn execute_checked(
     }));
     if sensitive || confirm_aipp {
         // Instead of hard-killing the task, ask the user for a 1-click inline confirmation on the bar.
-        let desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), point);
+        let mut desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), point);
+        if mismatch {
+            desc = format!("原目标「{requested}」，实际将{desc}");
+        }
         let approved = request_inline_confirm(&app, ticket.version, desc).await;
         super::replay::save(version, "confirmation", || json!({"decision": approved}));
         match approved {
@@ -774,7 +810,7 @@ async fn execute_checked(
             live.sequence.finish(true);
             if !matches!(kind, Kind::Move | Kind::Focus) { live.trail.progress(); }
             let step = live.sequence.steps;
-            let pulse = matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick | Kind::Drag);
+            let pulse = kind.is_click() || kind == Kind::Drag;
             let mut ink = action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, pulse);
             if drag_end.is_none() { ink["primary"]["travelMs"] = json!(travel_ms); }
             live.ink = Some(ink);
@@ -783,7 +819,10 @@ async fn execute_checked(
             desktop.session.seq += 1;
             desktop.publish(&app);
             let feedback = action_feedback(kind, &display_name, &action_desc, frame.transform, drag_end.unwrap_or(point));
-            Ok(format!("第 {step} 步：{feedback}"))
+            Ok(AppliedAction {
+                summary: format!("第 {step} 步：{feedback}"),
+                click_name_mismatch: mismatch,
+            })
         }
         Reply::Rejected(status) | Reply::Status(status) => {
             live.sequence.finish(false);
@@ -876,7 +915,7 @@ pub async fn execute(
     match tool {
         Tool::Inspect => inspect_screen(&app, version, frame.transform.bounds).await,
         Tool::Point(_) | Tool::Clear => apply_overlay(&app, version, tool).await,
-        Tool::Act(spec) => execute_act(app, worker, version, frame, spec, None).await,
+        Tool::Act(spec) => execute_act(app, worker, version, frame, spec, None).await.map(|action| action.summary),
     }
 }
 
@@ -894,3 +933,7 @@ async fn finish_step(app: &AppHandle, version: Version, applied: bool, notice: O
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tools_tests.rs"]
+mod tests;

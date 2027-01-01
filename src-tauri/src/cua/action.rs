@@ -23,6 +23,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(super) fn is_click(self) -> bool {
+        matches!(self, Self::Click | Self::DoubleClick | Self::RightClick | Self::MiddleClick)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Click => "点击",
@@ -169,6 +173,8 @@ pub enum Request {
     Locate {
         point: [i32; 2],
         expected_click: Option<String>,
+        #[cfg(windows)]
+        visual_click: bool,
         #[cfg(target_os = "macos")]
         focus_window: Option<isize>,
     },

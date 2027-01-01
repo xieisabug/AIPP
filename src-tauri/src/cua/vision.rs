@@ -1242,6 +1242,7 @@ pub async fn operate_screen(
                                     *stream_recheck = step.recheck_click;
                                     executed_cmds.push(line.clone());
                                     logs.push(step.feedback);
+                                    if step.click_name_mismatch { break; }
                                     #[cfg(windows)]
                                     if kind == Kind::Key && value.as_deref().is_some_and(super::native::start_key) {
                                         logs.push("已发送 Win 键，请核实焦点后再继续".into());
@@ -1395,6 +1396,7 @@ pub async fn operate_screen(
                                     recheck_click = step.recheck_click;
                                     executed_cmds.push(signature);
                                     logs.push(step.feedback);
+                                    if step.click_name_mismatch { break; }
                                     #[cfg(windows)]
                                     if kind == Kind::Key && value.as_deref().is_some_and(super::native::start_key) {
                                         logs.push("已发送 Win 键，请核实焦点后再继续".into());
