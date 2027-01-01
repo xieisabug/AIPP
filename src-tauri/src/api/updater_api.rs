@@ -9,7 +9,7 @@ pub mod desktop {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter, Manager, State};
-    use tauri_plugin_updater::{Update, UpdaterExt};
+    use tauri_plugin_updater::{Error as UpdateError, Update, UpdaterExt};
 
     use crate::FeatureConfigState;
     use crate::db::system_db::SystemDatabase;
@@ -112,24 +112,67 @@ pub mod desktop {
         check_and_download(&app, Some(use_proxy)).await
     }
 
+    const MIRROR: &str = "https://aipp-helper.xiejingyang.com/updates/";
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) enum Source {
+        Github,
+        Helper,
+    }
+
+    // Only transport and manifest retrieval failures can switch sources. In
+    // particular, signature failures must never trigger a second download.
+    pub(super) async fn with_mirror<T, F, Fut>(start: Source, mut attempt: F) -> Result<(Source, T), String>
+    where
+        F: FnMut(Source) -> Fut,
+        Fut: std::future::Future<Output = Result<T, UpdateError>>,
+    {
+        let mut failures = String::new();
+        if start == Source::Github {
+            for n in 1..=3 {
+                match attempt(Source::Github).await {
+                    Ok(value) => return Ok((Source::Github, value)),
+                    Err(e @ (UpdateError::Reqwest(_) | UpdateError::Network(_)
+                        | UpdateError::ReleaseNotFound | UpdateError::Serialization(_))) => {
+                        tracing::warn!(attempt = n, error = %e, "GitHub update request failed");
+                        failures = format!("GitHub 连续 {n} 次失败（{e}），");
+                    }
+                    Err(e) => return Err(format!("GitHub：{e}")),
+                }
+            }
+        }
+        attempt(Source::Helper).await
+            .map(|value| (Source::Helper, value))
+            .map_err(|e| format!("{failures}AIPP 镜像：{e}"))
+    }
+
     // None uses the configured proxy when available for the scheduled check.
-    async fn find_update(app: &AppHandle, use_proxy: Option<bool>) -> Result<Option<Update>, String> {
-        let mut builder = app.updater_builder().configure_client(|client| {
-            client.connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60))
-        });
+    async fn find_update(app: &AppHandle, use_proxy: Option<bool>) -> Result<(Source, Option<Update>), String> {
+        let mut configured_proxy = None;
         if use_proxy != Some(false) {
             let config = app.state::<FeatureConfigState>();
             let map = config.config_feature_map.lock().await;
             let proxy = map.get("network_config").and_then(|items| items.get("network_proxy"))
                 .map(|entry| entry.value.trim()).filter(|url| !url.is_empty());
             if let Some(url) = proxy {
-                builder = builder.proxy(url.parse().map_err(|e| format!("更新代理地址无效：{e}"))?);
+                configured_proxy = Some(url.parse().map_err(|e| format!("更新代理地址无效：{e}"))?);
             } else if use_proxy == Some(true) {
                 return Err("未配置代理，请在网络配置中设置代理".into());
             }
         }
-        builder.build().map_err(|e| format!("初始化更新服务失败：{e}"))?
-            .check().await.map_err(|e| format!("检查更新失败：{e}"))
+        let configured_proxy = &configured_proxy;
+        with_mirror(Source::Github, |source| async move {
+            let mut builder = app.updater_builder().configure_client(|client| {
+                client.connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(60))
+            });
+            if let Some(proxy) = configured_proxy.clone() {
+                builder = builder.proxy(proxy);
+            }
+            if source == Source::Helper {
+                builder = builder.endpoints(vec![format!("{MIRROR}latest.json").parse()?])?;
+            }
+            builder.build()?.check().await
+        }).await.map_err(|e| format!("检查更新失败：{e}"))
     }
 
     async fn check_and_download(app: &AppHandle, use_proxy: Option<bool>) -> Result<(), String> {
@@ -146,7 +189,7 @@ pub mod desktop {
         }
 
         let result = find_update(app, use_proxy).await;
-        let update = {
+        let (source, update) = {
             let mut download = state.download.lock().unwrap();
             // A ready package can be installed even while the hourly check is in flight.
             if download.installation_started() { return Ok(()) }
@@ -159,7 +202,7 @@ pub mod desktop {
                     download.publish(app);
                     return Err(error);
                 }
-                Ok(None) => {
+                Ok((_, None)) => {
                     download.package = None;
                     download.status = UpdateStatus {
                         revision: download.status.revision, phase: Phase::UpToDate,
@@ -168,7 +211,7 @@ pub mod desktop {
                     download.publish(app);
                     return Ok(());
                 }
-                Ok(Some(update)) => {
+                Ok((source, Some(update))) => {
                     if download.package.as_ref().is_some_and(|p|
                         p.0.version == update.version && p.0.signature == update.signature
                     ) {
@@ -184,26 +227,16 @@ pub mod desktop {
                         ..Default::default()
                     };
                     download.publish(app);
-                    update
+                    (source, update)
                 }
             }
         };
 
-        let mut last_event = Instant::now();
-        let result = update.download(|length, total| {
-            let mut download = state.download.lock().unwrap();
-            let first_chunk = download.status.downloaded == 0;
-            download.status.downloaded += length as u64;
-            download.status.total = total;
-            if first_chunk || last_event.elapsed() >= Duration::from_millis(200) {
-                download.publish(app);
-                last_event = Instant::now();
-            }
-        }, || {}).await;
+        let result = with_mirror(source, |target| download_once(app, &state, &update, target)).await;
 
         let mut download = state.download.lock().unwrap();
         match result {
-            Ok(bytes) => {
+            Ok((_, bytes)) => {
                 download.status.downloaded = bytes.len() as u64;
                 download.package = Some(Arc::new((update, bytes)));
                 download.status.phase = Phase::Ready;
@@ -218,6 +251,42 @@ pub mod desktop {
                 Err(error)
             }
         }
+    }
+
+    pub(super) fn mirror_url(version: &str, url: &tauri::Url) -> Result<tauri::Url, UpdateError> {
+        let name = url.path().rsplit('/').next().filter(|name| !name.is_empty())
+            .ok_or(UpdateError::ReleaseNotFound)?;
+        Ok(format!("{MIRROR}v{version}/{name}").parse()?)
+    }
+
+    async fn download_once(
+        app: &AppHandle, state: &AppUpdater, original: &Update, source: Source,
+    ) -> Result<Vec<u8>, UpdateError> {
+        let mut update = original.clone();
+        if source == Source::Helper {
+            // Keep the version and signature from the successful check, even if
+            // another release has been published since then.
+            update.download_url = mirror_url(&update.version, &update.download_url)?;
+        }
+        {
+            let mut download = state.download.lock().unwrap();
+            if download.status.downloaded > 0 {
+                download.status.downloaded = 0;
+                download.status.total = None;
+                download.publish(app);
+            }
+        }
+        let mut last_event = Instant::now();
+        update.download(|length, total| {
+            let mut download = state.download.lock().unwrap();
+            let first_chunk = download.status.downloaded == 0;
+            download.status.downloaded += length as u64;
+            download.status.total = total;
+            if first_chunk || last_event.elapsed() >= Duration::from_millis(200) {
+                download.publish(app);
+                last_event = Instant::now();
+            }
+        }, || {}).await
     }
 
     #[tauri::command]

@@ -75,6 +75,12 @@ cargo run --manifest-path src-tauri/Cargo.toml -- --cua-model-probe --synthetic
 
 自动弹窗由桌面端按设备判断。用本机记录的版本与当前版本比较，只有升级且主版本号或次版本号变化才自动展示一次。测试同一目标时，应覆盖 `1.9.2 → 1.10.3` 弹窗和 `1.10.2 → 1.10.3` 不弹窗。全新安装直接记录当前版本，降级不回退记录。旧安装没有记录时，首次遇到带系列亮点的版本展示一次。
 
+### 桌面更新镜像
+
+GitHub Release 保留原始 `latest.json`。所有平台上传完成后，`publish-release` 将附件名、大小与 GitHub 计算的 SHA-256 写入 `mirror-assets.json` 并随 Release 发布。正式发布后，独立的 `sync-update-mirror` 作业用 Actions Secret `AIPP_UPDATE_HOOK_TOKEN` 调用 Helper。Hook 仅接收版本标签，密钥与 Worker Secret 同名同值。镜像同步失败不会撤回已发布的 GitHub Release，可单独重跑失败的作业。
+
+验证时对照 `https://aipp-helper.xiejingyang.com/updates/latest.json` 与 GitHub 清单的版本和四组签名，并检查每个安装包的 URL 及 SHA-256。桌面更新逻辑在 `src-tauri/src/api/updater_api.rs`，运行 `cargo test --manifest-path src-tauri/Cargo.toml --lib updater_api` 覆盖重试、切换与签名错误。
+
 ## Adding a New API Endpoint
 
 1. Create Tauri command in `src-tauri/src/api/[module].rs`

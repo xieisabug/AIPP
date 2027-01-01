@@ -428,8 +428,24 @@ jobs:
               uses: actions/github-script@v8
               env:
                   release_id: ${{ needs.create-release.outputs.release_id }}
+                  RELEASE_TAG: ${{ needs.create-release.outputs.version }}
               with:
                   script: |
+                      // Publish digests as a release asset. Workers can then sync through
+                      // github.com without a GitHub token or a shared anonymous API quota.
+                      const repo = { ...context.repo, release_id: process.env.release_id };
+                      const assets = await github.paginate(github.rest.repos.listReleaseAssets, repo);
+                      const name = "mirror-assets.json";
+                      const previous = assets.find(asset => asset.name === name);
+                      if (previous) {
+                        await github.rest.repos.deleteReleaseAsset({ ...context.repo, asset_id: previous.id });
+                      }
+                      const files = assets.filter(asset => asset.name !== name)
+                        .map(({ name, size, digest, state }) => ({ name, size, digest, state }));
+                      await github.rest.repos.uploadReleaseAsset({
+                        ...repo, name,
+                        data: JSON.stringify({ tag_name: process.env.RELEASE_TAG, assets: files }),
+                      });
                       await github.rest.repos.updateRelease({
                         owner: context.repo.owner,
                         repo: context.repo.repo,
@@ -438,3 +454,18 @@ jobs:
                         prerelease: false,
                         make_latest: "true"
                       })
+
+    sync-update-mirror:
+        needs: [create-release, publish-release]
+        permissions:
+            contents: read
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Mirror published release to AIPP Helper
+              env:
+                  AIPP_UPDATE_HOOK_TOKEN: ${{ secrets.AIPP_UPDATE_HOOK_TOKEN }}
+              run: node scripts/sync-update-mirror.mjs "${{ needs.create-release.outputs.version }}"
