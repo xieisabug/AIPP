@@ -55,7 +55,7 @@ export default function EmbeddedArtifactPreview({
         try {
             const result = await invoke<string | null>("pop_out_artifact_preview", {
                 sourceWindow: windowLabel,
-                previewVersion: session.previewVersion,
+                previewVersion: session.drawioGuard.current?.version() ?? session.previewVersion,
             });
             if (result === null) {
                 toast.error("未找到当前预览，请重新打开后再试");
@@ -88,12 +88,12 @@ export default function EmbeddedArtifactPreview({
                 previewVersion={session.previewVersion}
                 readOnly={session.readOnly}
                 previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} readOnly={session.readOnly} /> : undefined}
-                onOpenInWindow={popOut}
+                onOpenInWindow={() => session.beforeLeave(popOut)}
                 toolbarEnd={
                     onClose || trailing ? (
                         <>
                             {onClose && (
-                                <Button variant="ghost" size="icon" iconLabel="关闭预览" onClick={onClose}>
+                                <Button variant="ghost" size="icon" iconLabel="关闭预览" onClick={() => session.beforeLeave(onClose)}>
                                     <X className="h-4 w-4" />
                                 </Button>
                             )}
@@ -108,12 +108,15 @@ export default function EmbeddedArtifactPreview({
                 }
                 onCaptureElement={elementCapture(conversationId, session)}
                 onCodeChange={session.updateCode}
+                drawioGuard={session.drawioGuard}
+                drawioWindow={session.drawioWindow}
+                onDrawioSaved={session.onDrawioSaved}
                 projectFiles={session.projectFiles}
                 projectBuild={projectBuild}
                 entryFile={content?.data.entry_file}
                 versions={session.versions}
                 currentVersion={session.currentVersion}
-                onSelectVersion={session.selectVersion}
+                onSelectVersion={(v) => session.beforeLeave(() => session.selectVersion(v))}
                 loadVersionFiles={session.loadVersionFiles}
             />
             <EnvironmentInstallDialog {...session.environmentDialog} />

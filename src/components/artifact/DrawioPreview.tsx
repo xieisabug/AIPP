@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 
-const DRAWIO_EMBED_URL = "https://embed.diagrams.net/?embed=1&ui=min&spin=1&proto=json&noSaveBtn=1&noExitBtn=1";
+const ORIGIN = "https://embed.diagrams.net";
+// 保存由宿主顶栏提供，避免被 draw.io 的浮动格式面板遮挡。快捷键仍回传 save。
+const DRAWIO_EMBED_URL = ORIGIN + "/?embed=1&ui=min&spin=1&proto=json&saveAndExit=0&noExitBtn=1&noSaveBtn=1";
 
 interface DrawioPreviewProps {
     xml: string;
@@ -21,9 +23,9 @@ export default function DrawioPreview({ xml, onChange, onSave, onLog }: DrawioPr
 
     useEffect(() => {
         let loaded = false;
-        const post = (message: unknown) => iframeRef.current?.contentWindow?.postMessage(JSON.stringify(message), "*");
+        const post = (message: unknown) => iframeRef.current?.contentWindow?.postMessage(JSON.stringify(message), ORIGIN);
         const handleMessage = (event: MessageEvent) => {
-            if (event.source !== iframeRef.current?.contentWindow) return;
+            if (event.origin !== ORIGIN || !event.source || event.source !== iframeRef.current?.contentWindow) return;
             if (typeof event.data !== "string" || event.data.length === 0) return;
             let message: { event?: string; xml?: unknown };
             try {
@@ -31,6 +33,7 @@ export default function DrawioPreview({ xml, onChange, onSave, onLog }: DrawioPr
             } catch {
                 return;
             }
+            if (!message) return;
             if (message.event === "configure") {
                 post({ action: "configure", config: { defaultFonts: ["Humor Sans", "Microsoft YaHei", "SimHei"] } });
             } else if (message.event === "init" && !loaded) {

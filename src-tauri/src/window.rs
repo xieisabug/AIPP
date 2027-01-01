@@ -1172,10 +1172,24 @@ pub fn open_butler_experiment_window_inner(app: &AppHandle, window: &tauri::Webv
 /// 窗口隐藏时通知前端，单个 Artifact 窗口据此结束预览服务并清空内容。
 #[cfg(desktop)]
 fn hide_on_close(window: &tauri::WebviewWindow, hidden_event: &'static str) {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use tauri::Listener;
+    // 收藏窗口关闭即隐藏，不能注册会销毁此窗口的前端 onCloseRequested。
+    let dirty = Arc::new(AtomicBool::new(false));
+    if window.label() == "artifact" {
+        let editing = dirty.clone();
+        window.listen("artifact-drawio-dirty", move |event| {
+            editing.store(event.payload() == "true", Ordering::Release);
+        });
+    }
     let window_clone = window.clone();
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
+            if dirty.load(Ordering::Acquire) {
+                let _ = window_clone.emit_to(window_clone.label(), "artifact-drawio-close", ());
+                return;
+            }
             if let Err(e) = window_clone.hide() {
                 warn!(label = %window_clone.label(), error = %e, "Failed to hide window on close");
             }

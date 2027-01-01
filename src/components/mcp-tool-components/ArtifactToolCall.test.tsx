@@ -54,6 +54,17 @@ describe("ArtifactToolCall", () => {
         expect(screen.getByText(/记账本/)).toBeInTheDocument();
     });
 
+    it("should offer the latest diagram without changing the published version button", async () => {
+        mockInvoke.mockImplementation(async name => name === "list_artifact_versions" ? [{ version: 3 }] : null);
+        render(<ArtifactToolCall toolName="show_artifact" status="success" conversationId={9}
+            publication={{ artifact_key: "flow", language: "drawio", version: 1 }} />);
+        fireEvent.click(await screen.findByText("打开最新版 v3"));
+        expect(mockInvoke).toHaveBeenCalledWith("run_artifacts", expect.objectContaining({ version: 3 }));
+        await waitFor(() => expect(screen.getByText("打开")).toBeEnabled());
+        fireEvent.click(screen.getByText("打开"));
+        expect(mockInvoke).toHaveBeenCalledWith("run_artifacts", expect.objectContaining({ version: 1 }));
+    });
+
     it("should flag runtime errors found by the publish check", () => {
         const withErrors = JSON.stringify([
             {

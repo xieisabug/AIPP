@@ -1,6 +1,7 @@
 import { CollectedChoicePreview, archivePrefix } from "@/components/choices/ChoicePreview";
 import { useCallback, useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import "../styles/ArtifactPreviewWIndow.css";
 import EnvironmentInstallDialog from "../components/EnvironmentInstallDialog";
@@ -50,17 +51,30 @@ export default function ArtifactWindow() {
         // onCloseRequested 处理完会销毁窗口，与「关闭即隐藏」冲突；改为监听后端的隐藏事件
         stopOnWindowClose: false,
     });
-    const { content, clear } = session;
+    const { content, clear, beforeLeave } = session;
 
     useEffect(() => {
-        const subscription = listen("artifact-window-hidden", () => {
+        const hidden = () => {
             clear();
             runningRef.current = null;
+        };
+        const subscription = listen("artifact-window-hidden", hidden, { target: "artifact" });
+        const close = listen("artifact-drawio-close", () => {
+            beforeLeave(() => void getCurrentWebviewWindow().hide().then(hidden));
         }, { target: "artifact" });
         return () => {
             void subscription.then((unlisten) => unlisten()).catch(() => {});
+            void close.then((unlisten) => unlisten()).catch(() => {});
         };
-    }, [clear]);
+    }, [clear, beforeLeave]);
+
+    const editing = content?.type === "drawio" && content.code !== content.data.original_code;
+    useEffect(() => {
+        if (!editing) return;
+        const window = getCurrentWebviewWindow();
+        void window.emitTo("artifact", "artifact-drawio-dirty", true);
+        return () => { void window.emitTo("artifact", "artifact-drawio-dirty", false); };
+    }, [editing]);
     const info = content?.data;
 
     const iconDisplay = info?.icon ? formatIconDisplay(info.icon) : null;
@@ -117,6 +131,9 @@ export default function ArtifactWindow() {
                         ) : undefined
                     }
                     onCodeChange={session.updateCode}
+                    drawioGuard={session.drawioGuard}
+                    drawioWindow={session.drawioWindow}
+                    onDrawioSaved={session.onDrawioSaved}
                     onFixWithAI={
                         sourceConversationId !== null
                             ? (text, attachments) => requestArtifactFixOpening(sourceConversationId, text, attachments)

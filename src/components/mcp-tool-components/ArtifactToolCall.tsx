@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { AlertTriangle, AppWindow, Loader2 } from "lucide-react";
@@ -134,6 +135,29 @@ export default function ArtifactToolCall(props: McpToolComponentProps & { public
         [call?.parameters, props.parameters],
     );
     const [opening, setOpening] = useState(false);
+    const [latest, setLatest] = useState<number>();
+    const owner = result?.conversation_id ?? conversationId;
+    useEffect(() => {
+        setLatest(undefined);
+        if (!result?.version || owner == null || !["drawio", "xml"].includes(result.language ?? result.preview_type ?? "")) return;
+        let active = true;
+        const refresh = async () => {
+            const versions = await invoke<{ version: number }[]>("list_artifact_versions", {
+                conversationId: owner, artifactKey: result.artifact_key,
+            });
+            if (active) setLatest(versions[0]?.version);
+        };
+        const subscription = listen<{ conversation_id: number; artifact?: { artifact_key: string } }>("artifact-manifest-updated", ({ payload }) => {
+            if (payload.conversation_id === owner && payload.artifact?.artifact_key === result.artifact_key) {
+                void refresh().catch(console.warn);
+            }
+        });
+        void refresh().catch(console.warn);
+        return () => {
+            active = false;
+            void subscription.then((unlisten) => unlisten());
+        };
+    }, [result, owner]);
 
     if (status === "failed") {
         return (
@@ -160,11 +184,11 @@ export default function ArtifactToolCall(props: McpToolComponentProps & { public
 
     const title = result.title || result.artifact_key;
     const runtimeErrors = result.diagnostics?.status === "errors" ? result.diagnostics.errors?.length ?? 0 : 0;
-    const open = async () => {
+    const open = async (version = result.version) => {
         if (conversationId == null) return;
         setOpening(true);
         try {
-            await openPublishedArtifact(conversationId, result);
+            await openPublishedArtifact(conversationId, { ...result, version });
         } catch (error) {
             toast.error(`打开 Artifact 失败：${error instanceof Error ? error.message : String(error)}`);
         } finally {
@@ -187,6 +211,10 @@ export default function ArtifactToolCall(props: McpToolComponentProps & { public
                     )}
                 </div>
             </div>
+            {latest && result.version && latest > result.version && (
+                <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={opening}
+                    onClick={() => void open(latest)}>打开最新版 v{latest}</Button>
+            )}
             <Button
                 type="button"
                 variant="outline"

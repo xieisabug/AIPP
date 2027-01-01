@@ -88,7 +88,7 @@ pub(crate) fn resolve_preview_language<'a>(lang: &'a str, input: &str) -> &'a st
         xml = remaining.trim_start();
     }
 
-    if xml.strip_prefix("<mxfile").is_some_and(|suffix| {
+    if xml.strip_prefix("<mxfile").or_else(|| xml.strip_prefix("<mxGraphModel")).is_some_and(|suffix| {
         suffix.starts_with(char::is_whitespace) || suffix.starts_with('>') || suffix.starts_with("/>")
     }) {
         "drawio"
@@ -105,6 +105,19 @@ fn with_identity(mut data: serde_json::Value, identity: &Option<serde_json::Valu
         }
     }
     data
+}
+
+/// 保存完成时只推进仍在显示原版的窗口，避免刷新后恢复旧图。
+pub(crate) async fn advance_drawio_preview(window: &str, base: &ArtifactVersionRef, version: i64) {
+    let mut cache = LAST_ARTIFACT_CACHE.lock().await;
+    if let Some(current) = cache.get_mut(window) {
+        if current.conversation_id == Some(base.conversation_id)
+            && current.artifact_key.as_ref() == Some(&base.artifact_key)
+            && current.version == Some(base.version)
+        {
+            current.version = Some(version);
+        }
+    }
 }
 
 /// 预览显示在哪个窗口：侧栏窗口、聊天窗口里的分栏，其余都用独立预览窗口。

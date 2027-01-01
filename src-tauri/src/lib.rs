@@ -1498,6 +1498,7 @@ pub fn run() {
             list_conversation_artifacts,
             list_artifact_versions,
             get_artifact_version,
+            crate::artifacts::workspace::drawio::save_drawio,
             restore_artifact_preview,
             pop_out_artifact_preview,
             crate::artifacts::workspace::capture_artifact_element,

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -90,6 +90,40 @@ describe("opening an embedded Artifact in its own window", () => {
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_artifact_to_collection", {
             request: expect.objectContaining({ source: firstVersion, code: "版本 1 正文", db_id: "db-1" }),
         }));
+    });
+
+    it("should save the active diagram before opening that version in a separate window", async () => {
+        const user = userEvent.setup();
+        const source = vi.spyOn(HTMLIFrameElement.prototype, "src", "get").mockReturnValue("about:blank");
+        try {
+            mockInvokeHandler("save_drawio", async () => {
+                await emit("artifact-manifest-updated", { conversation_id: 7 });
+                return 3;
+            });
+            mockInvokeHandler("pop_out_artifact_preview", () => "");
+            render(<EmbeddedArtifactPreview windowLabel="chat_ui" stopOnWindowClose={false} />);
+            await act(() => emit("artifact-preview-data", {
+                ...firstVersion, version: 2, type: "drawio", original_code: "<mxfile>before</mxfile>",
+                read_only: false, entry_file: "flow.drawio",
+            }));
+            const frame = await screen.findByTitle("Draw.io") as HTMLIFrameElement;
+            act(() => {
+                window.dispatchEvent(new MessageEvent("message", {
+                    source: frame.contentWindow, origin: "https://embed.diagrams.net",
+                    data: JSON.stringify({ event: "autosave", xml: "<mxfile>after</mxfile>" }),
+                }));
+            });
+            await user.click(screen.getByRole("button", { name: "在预览窗口打开" }));
+            const dialog = await screen.findByRole("dialog");
+            await user.click(within(dialog).getByRole("button", { name: "保存" }));
+            await waitFor(() => expect(invoke).toHaveBeenCalledWith("pop_out_artifact_preview", {
+                sourceWindow: "chat_ui", previewVersion: { ...firstVersion, version: 3 },
+            }));
+            expect(invoke).not.toHaveBeenCalledWith("restore_artifact_preview", expect.anything());
+            expect(screen.getByTitle("Draw.io")).toBe(frame);
+        } finally {
+            source.mockRestore();
+        }
     });
 
     it("should keep the preview open when its displayed version has been removed", async () => {

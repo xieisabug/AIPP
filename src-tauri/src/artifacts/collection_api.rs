@@ -159,7 +159,7 @@ pub fn save_artifact_to_collection(
 }
 
 /// 通知收藏相关窗口刷新，并安排同步。
-fn notify_collection_changed(app_handle: &tauri::AppHandle, id: i64) {
+pub(super) fn notify_collection_changed(app_handle: &tauri::AppHandle, id: i64) {
     for window_name in ["artifact_collections", "ask", "chat_ui"] {
         if let Some(window) = app_handle.get_webview_window(window_name) {
             let _ = window.emit("artifact-collection-updated", id);
@@ -419,8 +419,9 @@ pub async fn open_artifact_window(
             let _ = window.emit("artifact-data", payload("html", code));
             let _ = window.emit("artifact-success", "HTML 预览已准备完成");
         }
-        other @ ("svg" | "xml" | "markdown" | "md" | "mermaid") => {
-            let _ = window.emit("artifact-data", payload(other, &artifact.code));
+        other @ ("svg" | "xml" | "markdown" | "md" | "mermaid" | "drawio") => {
+            let kind = super::preview_router::resolve_preview_language(other, &artifact.code);
+            let _ = window.emit("artifact-data", payload(kind, &artifact.code));
             let _ = window.emit("artifact-success", "预览已准备完成");
         }
         other => {

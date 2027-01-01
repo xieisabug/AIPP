@@ -60,6 +60,7 @@ fn historical_native_scripts_are_sent_as_source_before_execution() {
 #[test]
 fn test_preview_language_xml_mxfile_uses_drawio() {
     for input in [
+        "<mxGraphModel><root/></mxGraphModel>",
         "<mxfile><diagram /></mxfile>",
         "<mxfile host=\"app.diagrams.net\"><diagram /></mxfile>",
         "<mxfile/>",

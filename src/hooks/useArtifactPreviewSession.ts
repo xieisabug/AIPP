@@ -6,6 +6,7 @@ import { useArtifactEvents, type ArtifactData, type EnvironmentCheckData } from 
 import { toPreviewType, type ArtifactPreviewType } from "@/components/artifact/artifactRuntime";
 import type { ProjectFiles } from "@/components/artifact/ProjectFrame";
 import type { ArtifactVersionRef } from "@/data/ArtifactCollection";
+import type { DrawioGuard } from "@/components/artifact/DrawioEditor";
 
 /** 后端 `list_artifact_versions` 的一项。 */
 export interface ArtifactVersionSummary {
@@ -63,6 +64,11 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
     const contentRef = useRef<ArtifactPreviewContent | null>(null);
     contentRef.current = content;
     const keyRef = useRef(0);
+    const drawioGuard = useRef<DrawioGuard | null>(null);
+    const beforeLeave = useCallback((next: () => void) => {
+        if (drawioGuard.current) drawioGuard.current.beforeLeave(next);
+        else next();
+    }, []);
 
     const [environment, setEnvironment] = useState<{ tool: string; message: string; open: boolean }>({
         tool: "",
@@ -265,6 +271,8 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
         const subscription = listen<{ conversation_id: number }>("artifact-manifest-updated", (event) => {
             const displayed = contentRef.current?.data;
             if (!displayed || displayed.conversation_id !== event.payload.conversation_id || displayed.read_only) return;
+            // 图表编辑器自行切换保存后的版本。自动重载会丢失撤销栈或覆盖并发编辑的草稿。
+            if (contentRef.current?.type === "drawio") return;
             invoke("restore_artifact_preview", { sourceWindow: readyWindow ?? sourceWindow, followLatest: true }).catch((error) =>
                 console.warn("[ArtifactPreviewSession] refresh after manifest update failed", error),
             );
@@ -280,7 +288,14 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
         let disposed = false;
         if (stopOnWindowClose) {
             getCurrentWebviewWindow()
-                .onCloseRequested(() => stopRuntime(contentRef.current))
+                .onCloseRequested((event) => {
+                    if (drawioGuard.current?.dirty()) {
+                        event.preventDefault();
+                        beforeLeave(() => void getCurrentWebviewWindow().close());
+                        return;
+                    }
+                    return stopRuntime(contentRef.current);
+                })
                 .then((fn) => {
                     if (disposed) fn();
                     else unlisten = fn;
@@ -292,7 +307,7 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
             unlisten?.();
             void stopRuntime(contentRef.current);
         };
-    }, [stopRuntime, stopOnWindowClose]);
+    }, [stopRuntime, stopOnWindowClose, beforeLeave]);
 
     return {
         content,
@@ -301,6 +316,16 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
         artifactKey,
         currentVersion,
         previewVersion,
+        drawioGuard,
+        beforeLeave,
+        drawioWindow: readyWindow ?? windowType,
+        onDrawioSaved: (version: number | null, xml: string) => {
+            if (contentRef.current?.key !== content?.key) return;
+            setContent((prev) => !prev || prev.key !== content?.key ? prev : {
+                ...prev, data: { ...prev.data, version: version ?? undefined, original_code: xml },
+            });
+            if (version != null) loadVersions();
+        },
         readOnly: content?.data.read_only === true,
         versions,
         selectVersion,

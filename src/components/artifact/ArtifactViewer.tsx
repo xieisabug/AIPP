@@ -51,7 +51,7 @@ import type { ArtifactProjectBuild } from "@/hooks/useArtifactVersionBuild";
 import { cn } from "@/utils/utils";
 import MermaidPreview from "./MermaidPreview";
 import MarkdownPreview from "./MarkdownPreview";
-import DrawioPreview from "./DrawioPreview";
+import DrawioEditor, { DrawioHistory, type DrawioGuard } from "./DrawioEditor";
 import ProjectFrame, { readProjectFile, type ProjectFiles } from "./ProjectFrame";
 import { countChanges, diffLines } from "./lineDiff";
 import {
@@ -118,6 +118,9 @@ export interface ArtifactViewerProps {
     onOpenInWindow?: () => void;
     /** Draw.io 编辑后的最新内容。 */
     onCodeChange?: (code: string) => void;
+    drawioGuard?: React.RefObject<DrawioGuard | null>;
+    drawioWindow?: string;
+    onDrawioSaved?: (version: number | null, xml: string) => void;
     /** 多文件版本的全部文件（`type === "project"` 时使用）与入口。 */
     projectFiles?: ProjectFiles | null;
     /** 多文件版本的 Bun 构建（会话 Artifact 才有）：构建过则预览构建输出，否则带 package.json 时提供构建入口。 */
@@ -171,6 +174,9 @@ export default function ArtifactViewer({
     onCaptureElement,
     onOpenInWindow,
     onCodeChange,
+    drawioGuard,
+    drawioWindow,
+    onDrawioSaved,
     projectFiles,
     projectBuild,
     entryFile,
@@ -187,6 +193,7 @@ export default function ArtifactViewer({
     const framelessTitleBar = useFramelessTitleBar();
     const drag = windowHeader ? dragRegionProps(framelessTitleBar) : {};
     const [selectedView, setView] = useState<ArtifactViewerView>("preview");
+    const [drawioToolbar, setDrawioToolbar] = useState<HTMLDivElement | null>(null);
     const [viewport, setViewport] = useState<"desktop" | "phone">("desktop");
     const [consoleFilter, setConsoleFilter] = useState<ConsoleFilter>("all");
     const sourceOnly = type === "powershell" || type === "applescript";
@@ -563,16 +570,30 @@ export default function ArtifactViewer({
             case "markdown":
             case "md":
                 return <MarkdownPreview code={code} />;
-            case "drawio":
-                if (readOnly) return <ReadOnlyDrawioPreview key={contentKey} title={title || "Draw.io"} content={code} fill />;
+            case "drawio": {
+                const props = {
+                    xml: code, version: previewVersion, latest: versions[0]?.version,
+                    onSelect: onSelectVersion, onExport: (xml: string) => void saveToFile(xml, "drawio", "Draw.io"),
+                };
+                if (readOnly) return (
+                    <>
+                        <DrawioHistory key={contentKey} {...props} />
+                        <ReadOnlyDrawioPreview key={`history-${contentKey}`} title={title || "Draw.io"} content={code} fill />
+                    </>
+                );
                 return (
-                    <DrawioPreview
+                    <DrawioEditor
                         key={contentKey}
-                        xml={code}
+                        {...props}
+                        guard={drawioGuard}
+                        toolbar={drawioToolbar}
+                        windowName={drawioWindow}
+                        collectionId={storageTarget?.kind === "collection" ? storageTarget.id : undefined}
                         onChange={onCodeChange}
-                        onSave={(xml) => void saveToFile(xml, "drawio", "Draw.io")}
+                        onSaved={onDrawioSaved}
                     />
                 );
+            }
             case "html":
                 return (
                     <DesktopMarkupPreview
@@ -878,12 +899,13 @@ export default function ArtifactViewer({
     const hasOverflowMenu = Boolean((type && code) || canOpenInBrowser || !onOpenInWindow);
 
     return (
-        <div ref={rootRef} className="flex flex-1 flex-col min-h-0 bg-background" data-aipp-slot="artifact-viewer">
+        <div ref={rootRef} className={cn("flex flex-1 flex-col min-h-0 bg-background", type === "drawio" && "@container/diagram")} data-aipp-slot="artifact-viewer">
             <div
                 {...drag}
                 className={cn(
                     "flex flex-shrink-0 select-none items-center gap-2 border-b border-border/60 bg-background",
                     windowHeader ? "h-12 pr-3" : compact ? "h-10 px-2" : "h-11 px-3",
+                    type === "drawio" && "@max-[530px]/diagram:h-auto @max-[530px]/diagram:flex-wrap @max-[530px]/diagram:gap-y-1 @max-[530px]/diagram:py-1",
                 )}
                 style={
                     windowHeader
@@ -901,7 +923,7 @@ export default function ArtifactViewer({
                             {icon}
                         </span>
                     )}
-                    <div className="flex min-w-0 items-center gap-1.5" title={title} {...drag}>
+                    <div className={cn("flex min-w-0 items-center gap-1.5", type === "drawio" && "@max-[600px]/diagram:hidden")} title={title} {...drag}>
                         {title && (
                             <span className="truncate text-sm font-medium text-foreground" {...drag}>
                                 {title}
@@ -926,7 +948,7 @@ export default function ArtifactViewer({
                                     aria-label="切换版本"
                                 >
                                     v{currentVersion}
-                                    {readOnly && <span className="text-muted-foreground">（旧版只读）</span>}
+                                    {readOnly && <span className={cn("text-muted-foreground", type === "drawio" && "@max-[540px]/diagram:hidden")}>（旧版只读）</span>}
                                     <ChevronDown className="size-3" />
                                 </Button>
                             </DropdownMenuTrigger>
@@ -959,7 +981,8 @@ export default function ArtifactViewer({
                 </div>
 
                 {!sourceOnly && (
-                    <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)} className="shrink-0">
+                    <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)}
+                        className={cn("shrink-0", type === "drawio" && "@max-[530px]/diagram:order-last @max-[530px]/diagram:w-full")}>
                         <TabsList className="h-7 gap-0.5 rounded-md bg-muted/55 p-0.5">
                             <TabsTrigger
                                 value="preview"
@@ -1015,6 +1038,7 @@ export default function ArtifactViewer({
                             <RotateCw className={iconSize} />
                         </Button>
                     )}
+                    {type === "drawio" && !readOnly && <div ref={setDrawioToolbar} className="flex items-center gap-2 empty:hidden" />}
                     {actions}
                     {onOpenInWindow && (
                         <Button

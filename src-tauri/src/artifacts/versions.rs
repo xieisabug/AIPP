@@ -151,7 +151,7 @@ pub fn get_build(app: &AppHandle, conversation_id: i64, artifact_key: &str, vers
     get_build_in(&db(app)?, conversation_id, artifact_key, version)
 }
 
-fn db(app: &AppHandle) -> Result<Connection> {
+pub(super) fn db(app: &AppHandle) -> Result<Connection> {
     let conn = ConversationDatabase::new(app)?.get_connection()?;
     schema(&conn)?;
     Ok(conn)

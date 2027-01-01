@@ -35,6 +35,9 @@ use chromiumoxide::page::ScreenshotParams;
 use futures::StreamExt;
 
 const MANIFEST_VERSION: u32 = 1;
+pub mod drawio;
+// 发布、撤下与用户保存都要读改写同一份会话清单。
+static MANIFEST_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const MAX_PREVIEW_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const ARTIFACT_EVENT_NAME: &str = "artifact-manifest-updated";
 /// 工作区里存放各 Artifact 的目录名；入口路径是 `<workspace>/artifacts/<artifact_key>/<entry_file>`。
@@ -303,6 +306,7 @@ pub fn show_artifact(
     app_handle: &AppHandle,
     request: ShowArtifactRequest,
 ) -> Result<ShowArtifactResponse, String> {
+    let _guard = MANIFEST_WRITE.lock().map_err(|_| "Artifact 清单写锁不可用")?;
     let context = ensure_workspace_context(app_handle, request.conversation_id)?;
     let mut manifest = read_manifest(&context, request.conversation_id)?;
 
@@ -822,6 +826,7 @@ pub fn unpublish_artifact(
     conversation_id: i64,
     artifact_key: &str,
 ) -> Result<serde_json::Value, String> {
+    let _guard = MANIFEST_WRITE.lock().map_err(|_| "Artifact 清单写锁不可用")?;
     let context = ensure_workspace_context(app_handle, conversation_id)?;
     let mut manifest = read_manifest(&context, conversation_id)?;
     let key = normalize_path_string(&sanitize_relative_path(artifact_key, "artifact_key")?);

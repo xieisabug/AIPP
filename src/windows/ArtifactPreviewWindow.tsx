@@ -110,7 +110,7 @@ export default function ArtifactPreviewWindow() {
     const choiceReference = content && content.type === "html" ? readPreviewReference(content.code) : null;
     // 多文件版本按完整工程收藏（后端打包），其余按入口代码收藏
     const canSave =
-        content !== null && ["vue", "react", "html", "svg", "markdown", "md", "mermaid", "project"].includes(content.type);
+        content !== null && ["vue", "react", "html", "svg", "markdown", "md", "mermaid", "drawio", "project"].includes(content.type);
     const conversationId = session.conversationId;
 
     const storageTarget = content?.type === "react" || content?.type === "vue"
@@ -181,12 +181,12 @@ export default function ArtifactPreviewWindow() {
                     size="sm"
                     className="h-7 gap-1.5 px-2.5 text-xs"
                     onClick={() => setArtifactToSave({
-                        artifactType: content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type,
+                        artifactType: content.type === "drawio" ? "xml" : content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type,
                         code: content.code,
                         choiceReference,
                         initialDbId: storageTarget ? storage.binding?.db_id ?? undefined : runtimeConfig.db_id,
                         initialAssistantId: runtimeConfig.assistant_id,
-                        source: session.previewVersion,
+                        source: content.type === "drawio" && content.code !== content.data.original_code ? undefined : session.previewVersion,
                         storageTarget,
                     })}
                 >
@@ -232,12 +232,15 @@ export default function ArtifactPreviewWindow() {
                     }
                     onCaptureElement={elementCapture(conversationId, session)}
                     onCodeChange={session.updateCode}
+                    drawioGuard={session.drawioGuard}
+                    drawioWindow={session.drawioWindow}
+                    onDrawioSaved={session.onDrawioSaved}
                     projectFiles={session.projectFiles}
                     projectBuild={projectBuild}
                     entryFile={content?.data.entry_file}
                     versions={session.versions}
                     currentVersion={session.currentVersion}
-                    onSelectVersion={session.selectVersion}
+                    onSelectVersion={(v) => session.beforeLeave(() => session.selectVersion(v))}
                     loadVersionFiles={session.loadVersionFiles}
                 />
             </div>
