@@ -1,24 +1,28 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import type { MCPToolCall } from "@/data/MCPToolCall";
-import { APPROVAL_ATTENTION_EVENT } from "@/hooks/useApprovalAttention";
+import { APPROVAL_ATTENTION_EVENT, usePendingApprovalConversations } from "@/hooks/useApprovalAttention";
 import { useToolReview } from "@/hooks/toolReviewStore";
 import { savedCallEvent } from "@/utils/savedCallEvent";
 import { HeldToolCallCard } from "./ButlerHeldToolCalls";
 
-interface Props {
-    conversationIds: number[];
-    visibleIds: number[];
-    assistantName: (conversationId: number) => string;
-    blocked: boolean;
-}
+const ButlerApprovals = createContext<{ queue: MCPToolCall[]; pending: ReadonlySet<number> }>({
+    queue: [], pending: new Set(),
+});
 
-/** 管家窗口的后台工具审批。只读取转人工的调用，当前私聊与打开的群仍使用原来的卡片。 */
-export function ButlerToolApprovalDialog({ conversationIds, visibleIds, assistantName, blocked }: Props) {
+export const useButlerApprovals = () => useContext(ButlerApprovals);
+
+/** 群内卡片与后台弹窗共用同一条队列。当前私聊仍由输入区管理。 */
+export function ButlerApprovalProvider({ conversationIds, privateId, children }: {
+    conversationIds: number[];
+    privateId?: number;
+    children: ReactNode;
+}) {
+    const pending = usePendingApprovalConversations();
     const [queue, setQueue] = useState<MCPToolCall[]>([]);
-    const scope = conversationIds.filter(id => id > 0 && !visibleIds.includes(id)).sort((a, b) => a - b).join(",");
+    const scope = conversationIds.filter(id => id > 0 && id !== privateId).sort((a, b) => a - b).join(",");
     useEffect(() => {
         if (!scope) {
             setQueue([]);
@@ -45,7 +49,7 @@ export function ButlerToolApprovalDialog({ conversationIds, visibleIds, assistan
                     return next.concat([...pending.values()]);
                 });
             } catch (error) {
-                if (active && current === revision) toast.error("读取后台工具审批失败", {
+                if (active && current === revision) toast.error("读取工具审批失败", {
                     description: String(error), id: "butler-tool-approval", action: { label: "重试", onClick: refresh },
                 });
             }
@@ -62,7 +66,29 @@ export function ButlerToolApprovalDialog({ conversationIds, visibleIds, assistan
         };
     }, [scope]);
 
-    const call = queue.find(item => conversationIds.includes(item.conversation_id) && !visibleIds.includes(item.conversation_id));
+    const value = useMemo(() => {
+        const ids = new Set(scope.split(",").map(Number));
+        const calls = queue.filter(call => ids.has(call.conversation_id));
+        // 会话列表还包括原生权限和凭据审批。工具详情先返回时也要同步显示待审批。
+        const conversations = new Set(pending);
+        for (const call of calls) conversations.add(call.conversation_id);
+        return { queue: calls, pending: conversations };
+    }, [scope, pending, queue]);
+    return <ButlerApprovals.Provider value={value}>{children}</ButlerApprovals.Provider>;
+}
+
+export function GroupToolApprovalCard({ call }: { call: MCPToolCall }) {
+    const review = useToolReview(call.id, true);
+    return <HeldToolCallCard call={savedCallEvent(call)} review={review} />;
+}
+
+export function ButlerToolApprovalDialog({ visibleIds, assistantName, blocked }: {
+    visibleIds: number[];
+    assistantName: (conversationId: number) => string;
+    blocked: boolean;
+}) {
+    const { queue } = useButlerApprovals();
+    const call = queue.find(item => !visibleIds.includes(item.conversation_id));
     const review = useToolReview(call?.id, true);
     if (!call || blocked) return null;
     return <HeldToolCallCard key={call.id} call={savedCallEvent(call)} review={review}

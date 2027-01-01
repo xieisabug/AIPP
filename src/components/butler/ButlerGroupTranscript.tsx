@@ -28,6 +28,7 @@ import { useButlerProgress } from "./butlerProgress";
 import { formatDivider, ownerMentionKey, showTimeDivider } from "./butlerGroupModel";
 import GroupReminderButton, { type GroupReminder } from "./GroupReminderButton";
 import type { GroupPermission } from "./GroupPermissionCard";
+import { useButlerApprovals } from "./ButlerToolApprovalDialog";
 import { groupVaultRequests } from "./groupVaultRequests";
 
 // 群聊只展示成员的最终发言：流式、推理、工具调用、版本切换都留在成员各自的执行会话里，列表的这些输入恒为空。
@@ -48,6 +49,16 @@ function toTranscriptMessage(groupId: number, message: ButlerGroupMessage, quote
 
 function TypingRow({ member, shown }: { member: ButlerGroupMember; shown?: PublishedButlerReport[] }) {
     const progress = useButlerProgress(member.conversation_id);
+    const { pending } = useButlerApprovals();
+    if (pending.has(member.conversation_id)) {
+        // 轮次尚未刷新时，已上报的进度可能只有实时快照，等待审批时仍保留原话。
+        if (!progress?.reports.length) return null;
+        return <div data-group-speaker-conversation={member.conversation_id}
+            className="not-has-[[data-aipp-slot=butler-report]]:hidden">
+            <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={member.name} />
+            <LiveReportBubbles reports={progress.reports} published={shown} />
+        </div>;
+    }
     return <div role="status" aria-label={`${member.name} 正在输入`} data-aipp-slot="butler-group-typing"
         data-group-speaker-conversation={member.conversation_id}>
         <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={member.name}>
@@ -223,6 +234,11 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         const tail: GroupPermission[] = [];
         for (const request of permissions ?? []) {
             if (!members.some(member => member.conversation_id === request.conversation)) continue;
+            // 实时审批无需等待群历史补齐本轮消息。
+            if (request.atTail) {
+                tail.push(request);
+                continue;
+            }
             const turn = turns.find(turn => turn.conversation_id === request.conversation && !turn.ended_at && turn.reply_seq === null);
             if (turn && bySeq.has(turn.trigger_seq)) {
                 const row = rows.get(turn.trigger_seq) ?? [];
@@ -301,6 +317,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         return null;
     }, [chatMessages]);
     const typingKey = running.map(member => member.id).join(",");
+    const approvalKey = permissionRows.tail.map(request => request.key).join(",");
     const latestReply = useMemo(() => {
         for (let i = messages.length - 1; i >= 0; i--) {
             if (messages[i].kind === "message" && messages[i].sender_member !== null) return messages[i];
@@ -312,14 +329,14 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
     }, [messages]);
     useEffect(() => {
         follow();
-    }, [follow, lastReplyId, typingKey]);
+    }, [follow, lastReplyId, typingKey, approvalKey]);
 
     const liveTail = useMemo<InlineInteractionItem[]>(() => [{
         key: "butler-group-live-tail",
         content: <>
             {tail.map(renderResult)}
-            {permissionRows.tail.map(renderPermission)}
             {running.map(member => <TypingRow key={`typing-${member.id}`} member={member} shown={currentReports.get(member.conversation_id)} />)}
+            {permissionRows.tail.map(renderPermission)}
             {members.map(member => <MemberQuestion key={`question-${member.id}`} member={member} onShown={follow} onPending={onNativePending} />)}
         </>,
     }], [follow, members, running, tail, renderResult, currentReports, onNativePending, permissionRows, renderPermission]);

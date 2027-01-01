@@ -10,7 +10,6 @@ import { parsePreviewFileRequest, parsePreviewFileRequestId } from "@/hooks/useI
 import { interactionContent, representedArtifactCalls, type InteractionRow } from "./butlerInteractions";
 import { isButlerInteractionTool } from "./ButlerPresentationContext";
 import ButlerInteractionResult from "./ButlerInteractionResult";
-import McpToolCall from "@/components/McpToolCall";
 import ArtifactToolCall, { parseShowArtifactResult, type ShowArtifactResult } from "@/components/mcp-tool-components/ArtifactToolCall";
 import { ReportBubble } from "./ButlerProgressRow";
 
@@ -52,7 +51,7 @@ function resultCard(conversation: number, owner: number, call: MCPToolCall): Rea
         messageId={owner} parameters={call.parameters} />;
 }
 
-function groupResults(conversation: number, calls: MCPToolCall[], rows: InteractionRow[], held: Set<number>): GroupResult[] {
+function groupResults(conversation: number, calls: MCPToolCall[], rows: InteractionRow[]): GroupResult[] {
     const events: GroupResult[] = [];
     const requests = new Set<string>();
     const represented = new Set<number>();
@@ -78,13 +77,6 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
     for (const call of calls) {
         const owner = call.assistant_message_id ?? call.message_id;
         if (call.conversation_id !== conversation || represented.has(call.id)) continue;
-        if (call.status === "pending" && held.has(call.id)) {
-            const key = `tool-${call.id}`;
-            events.push({ key, reminderKey: key, conversation, owner: owner ?? 0, time: parseGroupTime(call.created_time).getTime(),
-                content: <McpToolCall callId={call.id} conversationId={conversation} messageId={owner} status="pending"
-                    serverName={call.server_name} toolName={call.tool_name} parameters={call.parameters} /> });
-            continue;
-        }
         if (!owner) continue;
         const pendingQuestion = call.tool_name === "ask_user_question" && call.status === "executing";
         if (call.status !== "success" && !((call.tool_name === "preview_code" || call.tool_name === "present_choices") && (call.status === "executing" || (call.tool_name === "present_choices" && call.status === "failed"))) && !pendingQuestion) continue;
@@ -124,13 +116,12 @@ export function useGroupResults(conversations: string) {
             async function refresh() {
                 const current = ++revision;
                 try {
-                    const [calls, rows, held] = await Promise.all([
+                    const [calls, rows] = await Promise.all([
                         invoke<MCPToolCall[]>("get_mcp_tool_calls_by_conversation", { conversationId }),
                         invoke<InteractionRow[]>("list_butler_interactions", { conversationId }),
-                        invoke<number[]>("list_held_tool_call_ids", { conversationId }),
                     ]);
                     if (active && current === revision) {
-                        const results = groupResults(conversationId, calls, rows, new Set(held));
+                        const results = groupResults(conversationId, calls, rows);
                         setEvents(previous => new Map(previous).set(conversationId, results));
                     }
                 } catch (error) {

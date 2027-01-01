@@ -49,7 +49,8 @@ import {
 import { isUserGroupMessage } from "@/data/ButlerGroup";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
-import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel";
+import { groupActivity, groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel";
+import { GroupToolApprovalCard, useButlerApprovals } from "./ButlerToolApprovalDialog";
 
 interface Props {
     ref?: Ref<{ toggleSidebar: () => void }>;
@@ -57,6 +58,8 @@ interface Props {
     pluginList?: LoadedPlugin[] | null;
     sourceSeq?: number;
     permissions?: GroupPermission[];
+    /** 群详情尚未就绪时，按窗口已经接管的成员会话展示审批。 */
+    approvalMembers?: ButlerGroupMember[];
     onSourceLocated?: () => void;
     chiefName: string;
     assistants: AssistantListItem[];
@@ -75,7 +78,7 @@ export default function ButlerGroupChat(props: Props) {
     </ConversationDraftContext.Provider>;
 }
 
-function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
+function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, approvalMembers, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
     // 管家窗口冷启动可能直接恢复到群聊：历史读完前继续盖着加载画面
@@ -267,10 +270,21 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         return map;
     }, [displayMessages, members]);
     const results = useGroupResults([...speakers.keys()].sort((a, b) => a - b).join(","));
-    const running = useMemo(() => {
-        const ids = new Set((detail?.turns ?? []).filter(turn => turn.state === "running").map(turn => turn.member_id));
-        return members.filter(member => ids.has(member.id));
-    }, [detail?.turns, members]);
+    const { pending, queue } = useButlerApprovals();
+    const activity = useMemo(() => {
+        const ids = (detail?.turns ?? []).filter(turn => turn.state === "running").map(turn => turn.member_id);
+        return groupActivity(members, ids, pending);
+    }, [detail?.turns, members, pending]);
+    const permissionOwners = detail?.members ?? approvalMembers ?? members;
+    const groupPermissions = useMemo(() => {
+        const items = [...(permissions ?? [])];
+        for (const call of queue) {
+            if (!permissionOwners.some(member => member.conversation_id === call.conversation_id)) continue;
+            items.push({ key: `tool-${call.id}`, conversation: call.conversation_id, atTail: true,
+                content: <GroupToolApprovalCard call={call} /> });
+        }
+        return items;
+    }, [permissionOwners, permissions, queue]);
 
     // 只调整成员列表和 @ 菜单的显示顺序，群聊执行仍使用原始成员记录。
     const displayMembers = useMemo(() => {
@@ -484,7 +498,14 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     };
 
     if (!detail) {
-        return <div className="flex h-full select-none items-center justify-center p-6 text-sm text-muted-foreground" {...drag}>
+        return <div className="flex h-full select-none flex-col items-center justify-center-safe gap-4 overflow-y-auto p-6 text-sm text-muted-foreground" {...drag}>
+            {groupPermissions.map(request => {
+                const owner = permissionOwners.find(member => member.conversation_id === request.conversation);
+                return owner && <div key={request.key} className="w-full max-w-3xl">
+                    <p className="mb-1.5 text-xs">{owner.name} · 待审批</p>
+                    {request.content}
+                </div>;
+            })}
             <FloatingWindowControls centerY={WINDOW_HEADER_HEIGHT / 2} right={12} />
             {loadError ? <div className="space-y-3 text-center"><p className="whitespace-pre-wrap text-destructive">{loadError}</p>
                 <Button variant="outline" size="sm" onClick={() => void refresh()}>重试</Button></div>
@@ -497,10 +518,11 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     }
 
     const discussion = detail.turns.filter(turn => turn.rounds > 1).sort((a, b) => b.round - a.round)[0];
-    const typing = running.length ? `${running.map(member => member.name).join("、")} 正在输入…` : "";
-    const subtitle = discussion
-        ? [`讨论中 · 第 ${discussion.round}/${discussion.rounds} 轮`, typing].filter(Boolean).join(" · ")
-        : typing || `${members.length} 位成员`;
+    const subtitle = discussion && !activity.waiting.length
+        ? [`讨论中 · 第 ${discussion.round}/${discussion.rounds} 轮`, activity.label].filter(Boolean).join(" · ")
+        : activity.label || `${members.length} 位成员`;
+    const subtitleColor = activity.waiting.length ? "text-status-warning"
+        : activity.typing.length || discussion ? "text-foreground/70" : "text-muted-foreground";
 
     return <div ref={dropRef} className="relative flex h-full min-h-0 min-w-0" data-aipp-slot="butler-group-chat">
         {isDragging && <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} />}
@@ -515,7 +537,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
                     <ButlerGroupAvatar members={members} size={28} />
                     <span className="flex min-w-0 flex-col">
                         <span className="truncate text-sm font-medium leading-4">{detail.name}</span>
-                        <span className={`truncate text-[11px] leading-[14px] ${running.length || discussion ? "text-foreground/70" : "text-muted-foreground"}`}>{subtitle}</span>
+                        <span className={`truncate text-[11px] leading-[14px] ${subtitleColor}`}>{subtitle}</span>
                     </span>
                     <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
                 </button>
@@ -531,10 +553,10 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
             <div ref={transcriptAreaRef} className="relative flex min-h-0 flex-1 flex-col">
             <GroupEmojiProvider><GroupReactionContext.Provider value={reactionStore}>
-            <GroupReceiptCounts messages={displayMessages}><ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+            <GroupReceiptCounts messages={displayMessages}><ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={groupPermissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
                 pluginList={pluginList ?? undefined} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
-                messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} /></GroupReceiptCounts>
+                messages={displayMessages} members={members} running={activity.running} turns={detail.interaction_turns} /></GroupReceiptCounts>
             </GroupReactionContext.Provider></GroupEmojiProvider>
             </div>
 

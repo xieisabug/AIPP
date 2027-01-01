@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 export interface GroupPermission {
     key: string;
     conversation: number;
+    atTail?: boolean;
     content: ReactNode;
 }
 

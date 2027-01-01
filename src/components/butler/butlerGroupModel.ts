@@ -5,6 +5,17 @@ import { parseGroupTime, type ButlerGroupMember, type ButlerGroupMessage } from 
 export const EVERYONE_MENTION = "所有人";
 const EVERYONE_MENTION_ID = -1;
 
+/** 审批只暂停对应成员的输入提示，其他成员可以同时继续回复。 */
+export function groupActivity(members: ButlerGroupMember[], typingIds: number[], pending: ReadonlySet<number>) {
+    const waiting = members.filter(member => pending.has(member.conversation_id));
+    const running = members.filter(member => typingIds.includes(member.id));
+    const typing = running.filter(member => !pending.has(member.conversation_id));
+    const label = waiting.length
+        ? `${waiting.map(member => member.name).join("、")} 待审批`
+        : typing.length ? `${typing.map(member => member.name).join("、")} 正在输入…` : "";
+    return { waiting, running, typing, label };
+}
+
 export interface MentionTarget {
     /** 成员 id；“所有人”用 -1，不会与成员冲突。 */
     id: number;

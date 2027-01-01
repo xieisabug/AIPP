@@ -98,7 +98,7 @@ import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useAcpPermission, useOperationPermission } from "@/hooks/useOperationPermission";
 import { GroupAgentCard, GroupOperationCard } from "@/components/butler/GroupPermissionCard";
 import { useApprovalSurface } from "@/hooks/useApprovalAttention";
-import { ButlerToolApprovalDialog } from "@/components/butler/ButlerToolApprovalDialog";
+import { ButlerApprovalProvider, ButlerToolApprovalDialog } from "@/components/butler/ButlerToolApprovalDialog";
 import { useNotificationDestination } from "@/hooks/useNotificationDestination";
 import { useAcpElicitation } from "@/hooks/useAcpElicitation";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
@@ -1363,6 +1363,8 @@ function ButlerExperimentWindow() {
         <ConversationDraftContext.Provider value={conversationDrafts}>
         <ButlerAppearanceContext.Provider value={featureConfig.get("butler_appearance") ?? new Map()}>
         <AntiLeakageProvider enabled={antiLeakageEnabled}>
+        <ButlerApprovalProvider conversationIds={permissionConversationIds}
+            privateId={groupId === null ? Number(activeConversationId) : undefined}>
             <div
                 className={cn("flex h-screen bg-background text-foreground", contactRail.isResizing && "select-none")}
                 data-aipp-window="butler_experiment"
@@ -1444,7 +1446,7 @@ function ButlerExperimentWindow() {
                             </div>
                         </div>
                     ) : mainConversationId && groupId !== null ? (
-                        <ButlerGroupChat ref={groupChatRef} pluginList={pluginList} permissions={[
+                        <ButlerGroupChat ref={groupChatRef} pluginList={pluginList} approvalMembers={activeGroupMembers} permissions={[
                             ...groupOperations.map(request => ({ key: `operation-${request.request_id}`, conversation: request.conversation_id!,
                                 content: <GroupOperationCard request={request} remove={removeOperation} /> })),
                             ...groupAgentPermissions.map(request => ({ key: `agent-${request.request_id}`, conversation: request.conversation_id!,
@@ -1494,7 +1496,6 @@ function ButlerExperimentWindow() {
                 </div>
 
                 <ButlerToolApprovalDialog
-                    conversationIds={permissionConversationIds}
                     visibleIds={visibleApprovalIds}
                     assistantName={approvalAssistantName}
                     blocked={[pendingRequest, pendingAcpRequest].some(request =>
@@ -1585,6 +1586,7 @@ function ButlerExperimentWindow() {
                 model={profileTarget.model}
                 memoryConversationId={profileTarget.conversationId}
                 onClose={() => setProfileTarget(null)} onSave={saveProfile} />}
+        </ButlerApprovalProvider>
         </AntiLeakageProvider>
         </ButlerAppearanceContext.Provider>
         </ConversationDraftContext.Provider>

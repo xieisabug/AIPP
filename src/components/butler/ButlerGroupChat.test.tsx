@@ -4,6 +4,8 @@ import type { ButlerGroupDetail } from "@/data/ButlerGroup";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerGroupChat from "./ButlerGroupChat";
+import { ButlerApprovalProvider, ButlerToolApprovalDialog } from "./ButlerToolApprovalDialog";
+import ButlerContactList from "./ButlerContactList";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import { emit } from "@tauri-apps/api/event";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
@@ -71,11 +73,24 @@ function detail(patch: Partial<ButlerGroupDetail> = {}): ButlerGroupDetail {
     };
 }
 
-function renderChat() {
-    return render(<AntiLeakageProvider enabled={false}>
-        <ButlerGroupChat groupId={7} chiefName="总管家" assistants={[{ id: 12, name: "写作助手", assistant_type: 0 }]} onDeleted={() => {}} />
+function chatView(open = true, withRail = false) {
+    return <AntiLeakageProvider enabled={false}>
+        <ButlerApprovalProvider conversationIds={[101, 102, 201]}>
+            {withRail && <ButlerContactList chief="总管家" contacts={[]} ready previews={[]} plugins={[]} error=""
+                onRefresh={vi.fn()} onSelect={vi.fn()} onSearch={vi.fn()} onOpenSettings={vi.fn()} onAssistantAction={vi.fn()}
+                onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()}
+                groups={[{ id: 7, name: "周报小组", members, typing: [1, 2], last_message: null, updated_at: "" }]}
+                activity={{ visuals: new Map(), approvals: new Set(), error: "", acknowledge: undefined }} />}
+            {open && <ButlerGroupChat groupId={7} approvalMembers={members} chiefName="总管家" assistants={[{ id: 12, name: "写作助手", assistant_type: 0 }]} onDeleted={() => {}} />}
+            {withRail && <ButlerToolApprovalDialog visibleIds={open ? [101, 102] : [201]}
+                assistantName={() => "写作助手 · 周报小组"} blocked={false} />}
+        </ButlerApprovalProvider>
         <ConfirmHost />
-    </AntiLeakageProvider>);
+    </AntiLeakageProvider>;
+}
+
+function renderChat() {
+    return render(chatView());
 }
 
 /** 会话详情与私聊共用 ChatSidebar，有规划或 Artifact 时才自动展开。 */
@@ -120,7 +135,11 @@ beforeEach(() => {
     mockInvokeHandler("get_todos", () => []);
     mockInvokeHandler("get_acp_session_state", () => null);
     mockInvokeHandler("get_bang_list", () => []);
-    mockInvokeHandler("list_held_tool_call_ids", () => []);
+    mockInvokeHandler("list_pending_approval_conversations", () => []);
+    mockInvokeHandler("list_held_tool_calls", () => []);
+    mockInvokeHandler("get_tool_review", () => null);
+    mockInvokeHandler("tool_grant_context", () => null);
+    mockInvokeHandler("shell_grant_preview", () => null);
     mockInvokeHandler("vault_list_use_requests", () => []);
     mockInvokeHandler("vault_list_input_requests", () => []);
     mockInvokeHandler("get_butler_progress_summary", () => null);
@@ -435,13 +454,81 @@ describe("ButlerGroupChat", () => {
             parameters: "{}", status: "pending", created_time: "2026-11-09 08:01:20" };
         mockInvokeHandler("get_mcp_tool_calls_by_conversation", args => args?.conversationId === 102
             ? [call, { ...call, id: 42, tool_name: "write_file" }] : []);
-        mockInvokeHandler("list_held_tool_call_ids", args => args?.conversationId === 102 ? [41] : []);
+        mockInvokeHandler("list_held_tool_calls", () => [call]);
         renderChat();
         const next = await screen.findByRole("button", { name: /群主提醒，1 条/ });
         fireEvent.click(next);
         expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("read_file");
         expect(document.querySelector('[data-group-reminder="tool-42"]')).toBeNull();
         expect(next).toHaveTextContent("1");
+        expect(invoke).not.toHaveBeenCalledWith("execute_mcp_tool_call", expect.anything());
+    });
+
+    it("should keep the decision available when loading the group fails and recovers", async () => {
+        api.getButlerGroup.mockRejectedValueOnce(new Error("读取群详情失败")).mockResolvedValue(detail());
+        const call = { id: 49, conversation_id: 102, status: "pending", server_name: "操作工具",
+            tool_name: "execute_bash", parameters: "{}", created_time: "2026-11-09 08:04:00" };
+        mockInvokeHandler("list_held_tool_calls", () => [call, { ...call, id: 50, conversation_id: 201 }]);
+        renderChat();
+        await screen.findByText(/读取群详情失败/);
+        expect(await screen.findAllByText("允许一次")).toHaveLength(1);
+        fireEvent.click(screen.getByText("重试"));
+        await screen.findByTitle("群聊信息");
+        expect(screen.getAllByText("允许一次")).toHaveLength(1);
+        expect(document.querySelector('[data-group-reminder="tool-49"]')).toBeTruthy();
+        expect(document.querySelector('[data-group-reminder="tool-50"]')).toBeNull();
+    });
+
+    it.each(["replied", "stopped"])("should keep group approvals visible when the latest known turn has %s", async previous => {
+        const base = detail();
+        api.getButlerGroup.mockResolvedValue(detail({
+            turns: members.map(member => ({ member_id: member.id, state: "running", round: 1, rounds: 1 })),
+            messages: [...base.messages, { ...base.messages[1], seq: 4, body: "继续你的工作", created_at: "2026-11-09 08:03:00" }],
+            interaction_turns: previous === "replied" ? base.interaction_turns
+                : [{ ...base.interaction_turns[0], reply_seq: null, ended_at: "2026-11-09 08:02:00" }],
+        }));
+        const call = { id: 71, conversation_id: 102, assistant_message_id: 9011, status: "pending",
+            server_name: "操作工具", tool_name: "execute_bash", parameters: '{"command":"git status"}',
+            created_time: "2026-11-09 08:04:00" };
+        mockInvokeHandler("get_butler_progress_summary", args => args?.conversationId === 102
+            ? { conversation_id: 102, epoch: 1, reports: [{ text: "我先核对工作目录。" }], helper: null } : null);
+        let held = false;
+        mockInvokeHandler("list_held_tool_calls", () => held ? [call] : []);
+        mockInvokeHandler("list_pending_approval_conversations", () => held ? [102] : []);
+        mockInvokeHandler("get_tool_review", () => ({ verdict: "risky", reason: "请核对命令" }));
+        mockInvokeHandler("get_butler_contact_folders", () => ({ folders: [], stars: [] }));
+        const reject = vi.fn();
+        mockInvokeHandler("reject_mcp_tool_call", reject);
+        localStorage.setItem("butler-contact-tab", "group");
+        const view = render(chatView(true, true));
+        const row = () => document.querySelector('[data-aipp-slot="butler-group-contact"]');
+        const refresh = () => act(() => emit("approval_attention_changed", { conversation_id: 102 }));
+        await screen.findByRole("status", { name: "写作助手 正在输入" });
+        held = true;
+        await refresh();
+        await screen.findByText(/请核对命令/);
+        expect(screen.getByTitle("群聊信息")).toHaveTextContent("写作助手 待审批");
+        expect(screen.getAllByText("我先核对工作目录。")).toHaveLength(1);
+        expect(row()).toHaveTextContent("写作助手 待审批");
+        expect(row()).not.toHaveTextContent("正在输入");
+        expect(screen.queryByRole("status", { name: "写作助手 正在输入" })).toBeNull();
+        expect(screen.getByRole("status", { name: "总管家 正在输入" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /群主提醒，1 条/ })).toBeInTheDocument();
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+        view.rerender(chatView(false, true));
+        expect(await screen.findByRole("alertdialog")).toHaveTextContent("git status");
+        view.rerender(chatView(true, true));
+        await screen.findByRole("group", { name: "待确认的工具调用 execute_bash" });
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+        expect(document.querySelectorAll('[data-group-reminder="tool-71"]')).toHaveLength(1);
+        fireEvent.click(screen.getByText("拒绝"));
+        expect(reject).toHaveBeenCalledExactlyOnceWith({ callId: 71 });
+        held = false;
+        await refresh();
+        expect(screen.queryByRole("button", { name: /群主提醒/ })).toBeNull();
+        expect(screen.queryByText(/待审批/)).toBeNull();
+        expect(screen.getByRole("status", { name: "写作助手 正在输入" })).toBeInTheDocument();
+        expect(row()).toHaveTextContent("正在输入");
         expect(invoke).not.toHaveBeenCalledWith("execute_mcp_tool_call", expect.anything());
     });
 

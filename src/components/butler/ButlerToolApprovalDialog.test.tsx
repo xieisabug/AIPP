@@ -3,7 +3,7 @@ import { emit } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
-import { ButlerToolApprovalDialog } from "./ButlerToolApprovalDialog";
+import { ButlerApprovalProvider, ButlerToolApprovalDialog } from "./ButlerToolApprovalDialog";
 
 const call = (id: number, owner = 20) => ({
     id, conversation_id: owner, status: "pending", server_name: "test",
@@ -11,12 +11,15 @@ const call = (id: number, owner = 20) => ({
 });
 const view = (visible = 30, blocked = false, privateMode = false) =>
     <AntiLeakageProvider enabled={privateMode}>
-        <ButlerToolApprovalDialog conversationIds={[20, 30]} visibleIds={[visible]}
-            assistantName={id => `助手${id}`} blocked={blocked} />
+        <ButlerApprovalProvider conversationIds={[20, 30]}>
+            <ButlerToolApprovalDialog visibleIds={[visible]}
+                assistantName={id => `助手${id}`} blocked={blocked} />
+        </ButlerApprovalProvider>
     </AntiLeakageProvider>;
 const refresh = () => act(() => emit("approval_attention_changed", { conversation_id: 20 }));
 
 beforeEach(() => {
+    mockInvokeHandler("list_pending_approval_conversations", () => []);
     mockInvokeHandler("get_tool_review", () => null);
     mockInvokeHandler("tool_grant_context", () => null);
 });

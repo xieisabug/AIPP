@@ -86,9 +86,10 @@ export function usePendingApprovalConversations(): Set<number> {
                 .catch((error) => console.warn("[approval attention] 读取待审批会话失败", error));
         };
         const unlisteners = [APPROVAL_ATTENTION_EVENT, "conversation_deleted"].map((name) => listen(name, refresh));
-        unlisteners.forEach((promise) => void promise.catch((error) => console.warn("[approval attention] 订阅失败", error)));
+        // 进入窗口时先完成订阅，避免初次读取和事件监听之间漏掉审批或撤销。
+        void Promise.all(unlisteners.map(promise => promise.catch(error => console.warn("[approval attention] 订阅失败", error))))
+            .then(() => { if (!disposed) refresh(); });
         window.addEventListener("focus", refresh);
-        refresh();
         return () => {
             disposed = true;
             window.removeEventListener("focus", refresh);

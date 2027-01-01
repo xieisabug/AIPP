@@ -11,12 +11,12 @@ import { cn } from "@/utils/utils";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import AddAssistantDialog from "@/components/config/AddAssistantDialog";
 import { useAssistantTypePlugin } from "@/hooks/assistant/useAssistantTypePlugin";
-import { usePendingApprovalConversations } from "@/hooks/useApprovalAttention";
+import { useButlerApprovals } from "./ButlerToolApprovalDialog";
 import ContactDirectory, { completedContactJump, type ContactJump } from "./ContactDirectory";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import { ConversationDraftPreview } from "@/components/conversation/ConversationDraftPreview";
-import { groupPreview } from "./butlerGroupModel";
+import { groupActivity, groupPreview } from "./butlerGroupModel";
 import { AppUpdateNotice } from "@/components/AppUpdateNotice";
 import ArtifactQuickPanel from "@/components/artifact/ArtifactQuickPanel";
 import { useFeatureAvailableOnPlatform } from "@/lib/mobileUnsupported";
@@ -138,7 +138,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     const framelessTitleBar = useFramelessTitleBar();
     const { visuals, approvals, unread: unreadAssistants, acknowledge } = activity;
     // 群成员在各自的执行会话里请求审批，群聊行按成员会话汇总。
-    const pendingApprovals = usePendingApprovalConversations();
+    const { pending: pendingApprovals } = useButlerApprovals();
     // 只有真实活动（任务、回复、审批、完成/失败反馈）才驱动动画；空闲时头像保持静止。
     const state = (id: number) => visuals.get(id)?.state ?? "idle";
     const {assistantTypes} = useAssistantTypePlugin(plugins);
@@ -184,24 +184,25 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         const active = selectedGroup === group.id;
         const unread = groupUnread(group, !!focused && active);
         const speaker = group.last_message?.sender_member;
-        const typing = group.members.filter(member => group.typing.includes(member.id)).map(member => member.name);
-        const hasApproval = group.members.some(member => pendingApprovals.has(member.conversation_id));
+        const { waiting, typing, label } = groupActivity(group.members, group.typing, pendingApprovals);
+        const typingIds = typing.map(member => member.id);
+        const hasApproval = waiting.length > 0;
         const isWorking = typing.length > 0 && !group.waiting_answer;
         const completed = !!group.unread && !!group.last_reply_seq;
         const rowId = `group:${group.id}`;
         const render = (actions: ReactNode) => <ContextMenu>
             <ContextMenuTrigger asChild><div className="w-full">
                 <button onClick={() => onSelectGroup(group)} disabled={!ready} aria-pressed={active} className="butler-contact" data-aipp-slot="butler-group-contact">
-                    <ButlerGroupAvatar members={group.members} size={AVATAR_SIZE} unreadMember={unread ? speaker : null} typingMembers={group.typing} />
+                    <ButlerGroupAvatar members={group.members} size={AVATAR_SIZE} unreadMember={unread ? speaker : null} typingMembers={typingIds} />
                     <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{group.name}</span>
-                        <ConversationDraftPreview draftKey={`butler-group-${group.id}`}>
+                        <ConversationDraftPreview draftKey={hasApproval ? undefined : `butler-group-${group.id}`}>
                             <span className={cn("flex items-center gap-1 truncate text-xs",
                                 hasApproval ? "font-medium text-status-warning"
                                     : isWorking ? "font-medium text-primary"
                                         : "text-muted-foreground")}>
                                 {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
-                                <span className="truncate">{typing.length ? `${typing.join("、")} 正在输入…` : groupPreview(group.last_message) || "尚无消息"}</span>
+                                <span className="truncate">{label || groupPreview(group.last_message) || "尚无消息"}</span>
                             </span>
                         </ConversationDraftPreview>
                     </span>
@@ -221,7 +222,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 label: group.name,
                 status: hasApproval ? "approval" : group.waiting_answer ? "question" : completed ? "done" : "working",
                 onJump: () => onSelectGroup(group),
-                chip: <ButlerGroupAvatar members={group.members} size={24} typingMembers={group.typing} />,
+                chip: <ButlerGroupAvatar members={group.members} size={24} typingMembers={typingIds} />,
                 token: group.last_reply_seq,
             });
         }
