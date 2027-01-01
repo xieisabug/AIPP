@@ -806,6 +806,27 @@ describe("InputArea desktop capsule height", () => {
         expect(capsule.style.height).toBe(`${LINE_HEIGHT}px`);
     });
 
+    it("accounts for capsule borders and resets stray container scrollTop on desktop resize", () => {
+        const { container } = render(<InputAreaHarness />);
+        const capsule = container.querySelector(
+            '[data-aipp-slot="chat-input-area-container"]',
+        ) as HTMLElement;
+        const textarea = screen.getByRole("textbox");
+
+        capsule.style.borderTopWidth = "2px";
+        capsule.style.borderBottomWidth = "2px";
+        capsule.scrollTop = 10;
+
+        fireEvent.focus(textarea);
+        expect(capsule.style.height).toBe(`${LINE_HEIGHT + 4}px`);
+        expect(capsule.scrollTop).toBe(0);
+
+        capsule.scrollTop = 10;
+        fireEvent.blur(textarea);
+        expect(capsule.style.height).toBe(`${LINE_HEIGHT + 4}px`);
+        expect(capsule.scrollTop).toBe(0);
+    });
+
     it("submits directly without continuation prompt when text is empty but selection items exist", async () => {
         const onSend = vi.fn();
         render(

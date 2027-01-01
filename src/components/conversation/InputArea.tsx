@@ -987,22 +987,36 @@ const InputArea = React.memo(
                 );
             };
 
+            const getContainerBorderHeight = (container: HTMLElement) => {
+                const style = window.getComputedStyle(container);
+                const borderTop = parseFloat(style.borderTopWidth) || 0;
+                const borderBottom = parseFloat(style.borderBottomWidth) || 0;
+                return borderTop + borderBottom;
+            };
+
             const adjustTextareaHeight = () => {
                 if (isMobile) {
                     adjustMobileTextareaHeight();
                     return;
                 }
                 const textarea = textareaRef.current;
-                if (textarea && initialHeight) {
+                const container = textarea?.parentElement;
+                if (textarea && container && initialHeight) {
                     textarea.style.height = `${initialHeight}px`;
-                    const maxHeight = document.documentElement.clientHeight * 0.35;
-                    const newHeight = Math.min(Math.max(textarea.scrollHeight, initialHeight), maxHeight);
-                    textarea.style.height = `${newHeight}px`;
                     const extraPad =
                         (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0)
                         + (topChip ? topChipHeight : 0)
                         + (selectionBar ? selectionBarHeight : 0);
-                    textarea.parentElement!.style.height = `${newHeight + extraPad}px`;
+                    const borderHeight = getContainerBorderHeight(container);
+                    const clientHeight = document.documentElement.clientHeight;
+                    const maxHeight = Math.max(
+                        initialHeight,
+                        Math.min(clientHeight * 0.35, clientHeight * 0.4 - extraPad - borderHeight),
+                    );
+                    const newHeight = Math.min(Math.max(textarea.scrollHeight, initialHeight), maxHeight);
+                    textarea.style.height = `${newHeight}px`;
+                    container.style.height = `${newHeight + extraPad + borderHeight}px`;
+                    if (container.scrollTop !== 0) container.scrollTop = 0;
                 }
             };
 
@@ -1013,13 +1027,16 @@ const InputArea = React.memo(
                     return;
                 }
                 const textarea = textareaRef.current;
-                if (textarea && initialHeight) {
+                const container = textarea?.parentElement;
+                if (textarea && container && initialHeight) {
                     textarea.style.height = `${initialHeight}px`;
                     const extraPad =
                         (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0)
                         + (topChip ? topChipHeight : 0)
                         + (selectionBar ? selectionBarHeight : 0);
-                    textarea.parentElement!.style.height = `${initialHeight + extraPad}px`;
+                    const borderHeight = getContainerBorderHeight(container);
+                    container.style.height = `${initialHeight + extraPad + borderHeight}px`;
+                    if (container.scrollTop !== 0) container.scrollTop = 0;
                 }
             };
 
