@@ -1369,17 +1369,7 @@ pub async fn execute_aipp_builtin_tool(
                         ReadFileRequest { file_path: file_path.to_string(), offset, limit };
 
                     match handler.read_file(&state, request, conversation_id).await {
-                        Ok(response) => serde_json::json!({
-                            "content": [{"type": "text", "text": response.content}],
-                            "isError": false,
-                            "metadata": {
-                                "file_path": response.file_path,
-                                "start_line": response.start_line,
-                                "end_line": response.end_line,
-                                "total_lines": response.total_lines,
-                                "has_more": response.has_more
-                            }
-                        }),
+                        Ok(response) => response.into_tool_result(),
                         Err(e) => {
                             error!(error = %e, "read_file tool execution failed");
                             serde_json::json!({

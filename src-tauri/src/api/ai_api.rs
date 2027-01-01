@@ -2634,7 +2634,7 @@ async fn continue_after_tools(
     conversation_id: i64,
     assistant_id: i64,
     source_message_id: Option<i64>,
-    continuation: Continuation<'_>,
+    mut continuation: Continuation<'_>,
 ) -> Result<AiResponse, AppError> {
     let execution_cancel_token = app_handle.state::<MessageTokenManager>().get_cancel_token(conversation_id).await;
     crate::api::ai::context_manager::summarizer::ensure_summary_execution(&|| Ok(()), execution_cancel_token.as_ref())?;
@@ -2656,10 +2656,11 @@ async fn continue_after_tools(
         return Err(AppError::NoModelFound);
     }
 
-    let format_correction = match &continuation {
+    let format_correction = match &mut continuation {
         Continuation::Batch { format_correction } => *format_correction,
         Continuation::Single { tool_call_id, tool_result } => {
             // A single result is persisted before the interjection check. Batch results are already stored.
+            let images = crate::api::ai::tool_images::extract(tool_result);
             let tool_result_content = format!(
                 "Tool execution completed:\n\nTool Call ID: {}\nResult:\n{}",
                 tool_call_id, tool_result
@@ -2676,6 +2677,7 @@ async fn continue_after_tools(
                 .and_then(|(m, _)| m.generation_group_id.clone());
             let existing_tool_result_message =
                 find_existing_tool_result_message(&all_msgs_for_group, tool_call_id);
+            let replacing = existing_tool_result_message.is_some();
             let tool_result_message = if let Some(mut existing_message) = existing_tool_result_message {
                 existing_message.content = tool_result_content.clone();
                 existing_message.finish_time = Some(now);
@@ -2713,6 +2715,9 @@ async fn continue_after_tools(
                 tool_result_message
             };
 
+            if replacing || !images.is_empty() {
+                db.attachment_repo()?.replace_tool_images(tool_result_message.id, &images)?;
+            }
             // 2) message_update (is_done = true)
             let update_event = ConversationEvent {
                 r#type: "message_update".to_string(),

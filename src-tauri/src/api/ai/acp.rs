@@ -37,7 +37,7 @@ use crate::mcp::builtin_mcp::operation::{
     permission::PermissionManager,
     state::OperationState,
     types::{
-        BashProcessStatus, GetBashOutputRequest, ReadFileRequest, WriteFileRequest,
+        BashProcessStatus, GetBashOutputRequest, ReadFileRequest, ReadFileResponse, WriteFileRequest,
     },
 };
 use crate::plugin::hook_bus::PluginHookBus;
@@ -4592,10 +4592,12 @@ impl AcpTauriClient {
         )
         .await
         {
-            Ok(response) => {
-                info!("File read successfully: {} bytes", response.content.len());
-                Ok(acp::ReadTextFileResponse::new(response.content))
+            Ok(ReadFileResponse::Text { content, .. }) => {
+                info!("File read successfully: {} bytes", content.len());
+                Ok(acp::ReadTextFileResponse::new(content))
             }
+            Ok(ReadFileResponse::Image(_)) => Err(acp::Error::invalid_params()
+                .data("read_text_file 仅支持文本，请使用支持图片的文件读取工具。")),
             Err(e) => {
                 error!("Failed to read file: {}", e);
                 Err(acp::Error::internal_error().data(e))

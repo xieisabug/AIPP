@@ -776,7 +776,7 @@ async fn persist_single_tool_result_message(
     let tool_result_id = tool_call_history_id(tool_call);
     let tool_result_key =
         tool_result_message_key(tool_result_id.clone(), tool_result_group_id.clone());
-    let tool_result_content = match prebuilt_content {
+    let mut tool_result_content = match prebuilt_content {
         Some(content) => content,
         None => {
             let Some(content) = build_tool_result_message_content(app_handle, tool_call).await? else {
@@ -786,6 +786,7 @@ async fn persist_single_tool_result_message(
         }
     };
 
+    let images = crate::api::ai::tool_images::extract(&mut tool_result_content);
     let now = chrono::Utc::now();
     let (tool_result_message, is_new) = if let Some(mut existing_message) =
         existing_tool_result_messages.get(&tool_result_key).cloned()
@@ -819,6 +820,9 @@ async fn persist_single_tool_result_message(
         (tool_result_message, true)
     };
 
+    if !is_new || !images.is_empty() {
+        conversation_db.attachment_repo()?.replace_tool_images(tool_result_message.id, &images)?;
+    }
     emit_tool_result_message_events(
         app_handle,
         conversation_id,
@@ -989,16 +993,15 @@ pub async fn backfill_missing_tool_results(
         if call.status != "success" && call.status != "failed" {
             continue;
         }
-        let Some(content) = persist_terminal_tool_result_message(app_handle, &call).await? else {
+        let Some(mut content) = persist_terminal_tool_result_message(app_handle, &call).await? else {
             continue;
         };
+        let images = crate::api::ai::tool_images::extract(&mut content);
+        let result = ("tool_result".to_string(), content, images);
         if let Some(insert_at) = find_tool_result_insert_index(message_list, &history_id) {
-            message_list.insert(
-                insert_at,
-                ("tool_result".to_string(), content, Vec::new()),
-            );
+            message_list.insert(insert_at, result);
         } else {
-            message_list.push(("tool_result".to_string(), content, Vec::new()));
+            message_list.push(result);
         }
         backfilled += 1;
     }

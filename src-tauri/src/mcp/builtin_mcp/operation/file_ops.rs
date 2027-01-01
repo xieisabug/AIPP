@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use tracing::{debug, info};
 
@@ -57,9 +57,46 @@ impl FileOperations {
             return Err("Permission denied by user".to_string());
         }
 
-        // 读取文件
-        let file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
-        let reader = BufReader::new(file);
+        let response = tokio::task::spawn_blocking(move || {
+            let file = File::open(&request.file_path)
+                .map_err(|e| format!("Failed to open file: {e}"))?;
+            Self::read_contents(BufReader::new(file), &request)
+        }).await.map_err(|e| format!("文件读取任务失败：{e}"))??;
+        // A preview must not authorize overwriting a binary image with UTF-8 text.
+        if let ReadFileResponse::Text { file_path, .. } = &response {
+            state.record_file_read_for_conversation(file_path, conversation_id).await;
+        }
+        Ok(response)
+    }
+
+    pub(super) fn read_contents(
+        mut reader: impl BufRead,
+        request: &ReadFileRequest,
+    ) -> Result<ReadFileResponse, String> {
+        let path = &request.file_path;
+        let header = reader.fill_buf().map_err(|e| format!("Failed to read file {path}: {e}"))?;
+        // Only use unambiguous binary signatures. For example, a text file can start with "BM".
+        if matches!(image::guess_format(header), Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP | image::ImageFormat::Gif))
+        {
+            if request.offset.is_some() || request.limit.is_some() {
+                return Err("图片不支持按行读取，请移除 offset 和 limit 后重试。".into());
+            }
+            const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            reader.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)
+                .map_err(|e| format!("读取图片 {path} 失败：{e}"))?;
+            if bytes.len() as u64 > MAX_IMAGE_BYTES {
+                return Err(format!("图片 {path} 超过 64 MiB，请先缩小图片再读取。"));
+            }
+            let image = crate::utils::prompt_image::prepare(&bytes)
+                .map_err(|e| format!("解析图片 {path} 失败：{e:#}"))?;
+            // prepare skips pixel decoding for small inputs. Reject truncated image data here.
+            if !image.reencoded {
+                image::load_from_memory(&bytes).map_err(|e| format!("解码图片 {path} 失败：{e}"))?;
+            }
+            return Ok(ReadFileResponse::Image(image));
+        }
         let offset = request.offset.unwrap_or(1).max(1) - 1;
         let limit = request.limit.unwrap_or(Self::DEFAULT_LINE_LIMIT);
         let mut total_lines = 0;
@@ -75,12 +112,9 @@ impl FileOperations {
         let start_idx = offset.min(total_lines);
         let end_idx = start_idx.saturating_add(limit).min(total_lines);
 
-        // 记录文件已读取
-        state.record_file_read_for_conversation(path, conversation_id).await;
-
         info!(path = %path, start_line = start_idx + 1, end_line = end_idx, total_lines = total_lines, "File read successfully");
 
-        Ok(ReadFileResponse {
+        Ok(ReadFileResponse::Text {
             file_path: path.to_string(),
             content,
             start_line: start_idx + 1,

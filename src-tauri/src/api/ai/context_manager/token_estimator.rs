@@ -54,8 +54,16 @@ fn is_cjk(ch: char) -> bool {
     )
 }
 
+pub(super) fn estimate_attachment_tokens(a: &crate::db::conversation_db::MessageAttachment) -> usize {
+    if a.attachment_type == crate::db::conversation_db::AttachmentType::Image {
+        if let Some(tokens) = a.token_count.filter(|count| *count > 0) {
+            return tokens as usize;
+        }
+    }
+    a.attachment_content.as_deref().map(estimate_by_content).unwrap_or(0)
+}
+
 /// Estimate total tokens for a list of messages.
-#[allow(dead_code)]
 pub fn estimate_total_tokens(
     messages: &[(String, String, Vec<crate::db::conversation_db::MessageAttachment>)],
     db_token_counts: &[i32],
@@ -65,12 +73,7 @@ pub fn estimate_total_tokens(
         .zip(db_token_counts.iter().chain(std::iter::repeat(&0)))
         .map(|((_, content, attachments), &db_tokens)| {
             let content_tokens = estimate_message_tokens(content, db_tokens);
-            let attachment_tokens: usize = attachments
-                .iter()
-                .map(|a| {
-                    a.attachment_content.as_deref().map(|c| estimate_by_content(c)).unwrap_or(0)
-                })
-                .sum();
+            let attachment_tokens: usize = attachments.iter().map(estimate_attachment_tokens).sum();
             content_tokens + attachment_tokens
         })
         .sum()

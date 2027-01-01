@@ -12,20 +12,48 @@ pub struct ReadFileRequest {
 }
 
 /// 文件读取响应
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadFileResponse {
-    /// 文件路径
-    pub file_path: String,
-    /// 文件内容
-    pub content: String,
-    /// 实际读取的起始行号
-    pub start_line: usize,
-    /// 实际读取的结束行号
-    pub end_line: usize,
-    /// 文件总行数
-    pub total_lines: usize,
-    /// 是否有更多内容
-    pub has_more: bool,
+pub enum ReadFileResponse {
+    Text {
+        file_path: String,
+        content: String,
+        start_line: usize,
+        end_line: usize,
+        total_lines: usize,
+        has_more: bool,
+    },
+    Image(crate::utils::prompt_image::PromptImage),
+}
+
+impl ReadFileResponse {
+    pub fn into_tool_result(self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Text { file_path, content, start_line, end_line, total_lines, has_more } => json!({
+                "content": [{"type": "text", "text": content}],
+                "isError": false,
+                "metadata": {
+                    "file_path": file_path, "start_line": start_line, "end_line": end_line,
+                    "total_lines": total_lines, "has_more": has_more
+                }
+            }),
+            Self::Image(image) => {
+                let mut summary = format!(
+                    "已读取图片，原图 {}×{}，附图 {}。",
+                    image.source_width, image.source_height, image.mime
+                );
+                if image.reencoded {
+                    summary.push_str(&format!("已转换为 {}×{}，源文件未修改。", image.width, image.height));
+                }
+                json!({
+                    "content": [
+                        {"type": "text", "text": summary},
+                        {"type": "image", "mimeType": image.mime, "data": image.base64}
+                    ],
+                    "isError": false
+                })
+            }
+        }
+    }
 }
 
 /// 文件写入请求

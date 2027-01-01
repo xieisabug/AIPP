@@ -171,6 +171,24 @@ describe("McpToolCall call_id binding", () => {
         });
     });
 
+    it("should show the image summary without base64 when a file read returns an image", async () => {
+        const result = JSON.stringify([
+            { type: "text", text: "已读取图片，原图 320×240，附图 image/png。" },
+            { type: "image", mimeType: "image/png", data: "iVBORw0KGgo" },
+        ]);
+        mockInvokeHandler("get_mcp_tool_call", () => ({ id: 153, status: "success", result }));
+        render(<McpToolCall conversationId={18} messageId={22} callId={153}
+            serverName="operation" toolName="read_file" parameters='{"file_path":"/image.png"}'
+            mcpToolCallStates={new Map([[153, {
+                call_id: 153, conversation_id: 18, status: "success", server_name: "operation",
+                tool_name: "read_file", parameters: "{}", result,
+            }]])} shiningMcpCallId={null} />);
+        await flushEffects();
+        await userEvent.click(screen.getByTitle("展开详情"));
+        expect(screen.getByText(/已读取图片，原图 320×240/)).toBeInTheDocument();
+        expect(screen.queryByText(/iVBORw0KGgo/)).not.toBeInTheDocument();
+    });
+
     it("keeps a successful result when a later success update omits result", async () => {
         const conversationId = 18;
         const callId = 152;

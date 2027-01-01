@@ -906,7 +906,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 .to_string(),
             );
 
-            let (success, result_text) = match record {
+            let (success, mut result_text) = match record {
                 Ok(call_db_id) => match ctx.gate.admit(call_db_id, &progress).await {
                     Admission::Run(basis) => {
                         ctx.observer.on_log("admitted", basis);
@@ -928,6 +928,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 },
                 Err(reason) => (false, format!("Error: {reason}")),
             };
+            let images = super::tool_images::extract(&mut result_text);
             if success {
                 ctx.observer.on_tool_success(tool_name, &result_text);
                 tool_calls_success += 1;
@@ -952,7 +953,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 parameters,
                 result_text
             );
-            let _ = crate::api::ai_api::add_message(
+            let saved_result = crate::api::ai_api::add_message(
                 ctx.app_handle,
                 None,
                 ctx.conversation_id,
@@ -966,7 +967,17 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 Some(generation_group_id.clone()),
                 None,
             );
-            messages.push(("tool_result".to_string(), tool_result_content, Vec::new()));
+            if !images.is_empty() {
+                let saved = saved_result.and_then(|message| {
+                    ctx.conversation_db.attachment_repo()?.replace_tool_images(message.id, &images)?;
+                    Ok(())
+                });
+                if let Err(error) = saved {
+                    return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed,
+                        AgenticLoopStatus::Error(format!("保存工具图片失败：{error}")));
+                }
+            }
+            messages.push(("tool_result".to_string(), tool_result_content, images));
             ctx.observer.on_log(
                 "tool_result",
                 serde_json::json!({

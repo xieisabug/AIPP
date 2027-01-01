@@ -1042,7 +1042,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
         Some("operation") => vec![
             BuiltinToolInfo {
                 name: "read_file".into(),
-                description: "读取文件内容。支持部分读取（通过 offset 和 limit 参数）。返回文件内容，不额外添加行号。必须使用绝对路径。".into(),
+                description: "用绝对路径读取文本或图片。文本原样返回，不加行号，可用 offset、limit 分行读取。需要看图时直接读取 PNG、JPEG、WebP 或 GIF（最多 64 MiB），返回尺寸和图片内容块，过大的图片会缩小。图片不要传 offset、limit，无需自行转 Base64。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -1187,7 +1187,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "artifact_file".into(),
-                description: "先 get_artifact_workspace，再用本工具直接读写当前会话的工程文件，自动创建父目录。write 提供 content 全文，修改已有文件先 read，再用 edit 精确替换或 write 覆盖。完成后用 show_artifact 发布。".into(),
+                description: "先 get_artifact_workspace，再用本工具直接读写当前会话的工程文件，自动创建父目录。read 可读取文本，或直接查看 PNG、JPEG、WebP、GIF（最多 64 MiB，返回尺寸和图片，图片不传 offset、limit）。write 提供 content 全文，修改已有文本先 read，再用 edit 精确替换或 write 覆盖。完成后用 show_artifact 发布。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {

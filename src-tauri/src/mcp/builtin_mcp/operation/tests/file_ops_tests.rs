@@ -11,6 +11,46 @@ use std::fs;
 use std::io::Write;
 use tempfile::TempDir;
 
+#[test]
+fn test_tool_image_read_detects_bytes_and_preserves_text_ranges() {
+    use image::{DynamicImage, ImageFormat};
+    use std::io::Cursor;
+
+    let mut request = ReadFileRequest { file_path: "sample.txt".into(), offset: None, limit: None };
+    for (format, mime) in [
+        (ImageFormat::Png, "image/png"), (ImageFormat::Jpeg, "image/jpeg"),
+        (ImageFormat::WebP, "image/webp"), (ImageFormat::Gif, "image/gif"),
+    ] {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(6, 3).write_to(&mut bytes, format).unwrap();
+        let result = FileOperations::read_contents(bytes.get_ref().as_slice(), &request)
+            .unwrap().into_tool_result();
+        let content = &result["content"];
+        assert!(content[0]["text"].as_str().unwrap().contains("6×3"));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], mime);
+        let mut raw = content.to_string();
+        let images = crate::api::ai::tool_images::extract(&mut raw);
+        assert_eq!(images.len(), 1);
+        assert!(!raw.contains(content[1]["data"].as_str().unwrap()));
+        assert!(FileOperations::read_contents(&bytes.get_ref()[..12], &request).is_err());
+    }
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(4000, 20).write_to(&mut bytes, ImageFormat::Png).unwrap();
+    let preview = FileOperations::read_contents(bytes.get_ref().as_slice(), &request)
+        .unwrap().into_tool_result();
+    let summary = preview["content"][0]["text"].as_str().unwrap();
+    assert!(summary.contains("4000×20") && summary.contains("2000×10"));
+    request.limit = Some(1);
+    let err = FileOperations::read_contents(bytes.get_ref().as_slice(), &request).err().unwrap();
+    assert!(err.contains("limit"));
+    request.offset = Some(2);
+    let text = FileOperations::read_contents("BMP\n第二行\nthird".as_bytes(), &request)
+        .unwrap().into_tool_result();
+    assert_eq!(text["content"][0]["text"], "第二行\n");
+    assert_eq!(text["metadata"]["has_more"], true);
+}
+
 /// 创建模拟的 PermissionManager（跳过权限检查）
 /// 在单元测试中，我们直接测试 FileOperations 的核心逻辑
 /// 权限检查在集成测试中进行

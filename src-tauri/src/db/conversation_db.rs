@@ -1691,6 +1691,25 @@ impl MessageAttachmentRepository {
         self.with_serialized_write(|conn| bind_message_attachment(conn, attachment, message_id))
     }
 
+    /// Replaying or retrying a tool replaces its snapshots, including on a failed retry.
+    pub(crate) fn replace_tool_images(&self, message_id: i64, images: &[MessageAttachment]) -> Result<()> {
+        self.with_serialized_write(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM message_attachment WHERE message_id = ?1 AND attachment_type = ?2",
+                params![message_id, AttachmentType::Image as i64],
+            )?;
+            for image in images {
+                tx.execute(
+                    "INSERT INTO message_attachment (message_id, attachment_type, attachment_content, use_vector, token_count)
+                     VALUES (?1, ?2, ?3, 0, ?4)",
+                    params![message_id, AttachmentType::Image as i64, image.attachment_content, image.token_count],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
     #[instrument(level = "debug", skip(self, id_list), fields(id_count = id_list.len()))]
     pub fn list_by_id(&self, id_list: &[i64]) -> Result<Vec<MessageAttachment>> {
         let id_list_str: Vec<String> = id_list.iter().map(|id| id.to_string()).collect();

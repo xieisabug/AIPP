@@ -52,6 +52,23 @@ export function stopMcpToolCall(callId: number) {
     return invoke<void>("stop_mcp_tool_call", { callId });
 }
 
+// The model receives the binary blocks separately. Keep the readable result in the card.
+function displayToolResult(raw: string): string {
+    if (!raw.includes('"image"')) return raw;
+    try {
+        const blocks = JSON.parse(raw);
+        if (!Array.isArray(blocks) || !blocks.some(block => block?.type === "image")) return raw;
+        const visible = blocks.filter(block => block?.type !== "image");
+        if (!visible.length) return `返回了 ${blocks.length} 张图片`;
+        if (visible.every(block => block?.type === "text" && typeof block.text === "string")) {
+            return visible.map(block => block.text).join("\n");
+        }
+        return JSON.stringify(visible);
+    } catch {
+        return raw;
+    }
+}
+
 export const JsonDisplay: React.FC<{ content: string; maxHeight?: string; className?: string }> = ({
     content,
     maxHeight = "120px",
@@ -547,7 +564,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
 
     const renderResult = () => {
         // 防泄露模式：结果也需要脱敏
-        const displayResult = shouldMask && executionResult ? "******" : executionResult;
+        const displayResult = executionResult && (shouldMask ? "******" : displayToolResult(executionResult));
         const displayError = shouldMask && executionError ? "******" : executionError;
 
         if (displayResult) {

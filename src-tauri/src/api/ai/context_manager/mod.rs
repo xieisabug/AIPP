@@ -9,7 +9,7 @@ mod live_cache_tests;
 use crate::db::conversation_db::MessageAttachment;
 use budget::ContextBudget;
 use crate::api::genai_client::Client;
-use token_estimator::{estimate_by_content, estimate_message_tokens};
+use token_estimator::{estimate_attachment_tokens, estimate_message_tokens, estimate_total_tokens as estimate_total};
 use tracing::{debug, info, warn};
 
 /// A message in the context management pipeline.
@@ -258,10 +258,7 @@ fn compute_tail_count(
         let (_, content, attachments) = &messages[i];
         let db_tok = db_token_counts.get(i).copied().unwrap_or(0);
         let msg_tokens = estimate_message_tokens(content, db_tok);
-        let att_tokens: usize = attachments
-            .iter()
-            .map(|a| a.attachment_content.as_deref().map(estimate_by_content).unwrap_or(0))
-            .sum();
+        let att_tokens: usize = attachments.iter().map(estimate_attachment_tokens).sum();
         let total = msg_tokens + att_tokens;
 
         // Always include at least 1 message
@@ -326,25 +323,6 @@ fn expand_tail_start_for_atomic_group(
     }
 
     tail_start
-}
-
-/// Estimate total tokens for a message list with optional DB token data.
-fn estimate_total(messages: &[MessageTuple], db_token_counts: &[i32]) -> usize {
-    messages
-        .iter()
-        .enumerate()
-        .map(|(i, (_, content, attachments))| {
-            let db_tokens = db_token_counts.get(i).copied().unwrap_or(0);
-            let content_tokens = estimate_message_tokens(content, db_tokens);
-            let attachment_tokens: usize = attachments
-                .iter()
-                .map(|a| {
-                    a.attachment_content.as_deref().map(|c| estimate_by_content(c)).unwrap_or(0)
-                })
-                .sum();
-            content_tokens + attachment_tokens
-        })
-        .sum()
 }
 
 #[cfg(test)]

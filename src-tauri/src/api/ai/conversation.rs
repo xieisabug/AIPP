@@ -437,6 +437,30 @@ fn collect_sticky_response_ids(
     }
     sticky
 }
+// ToolResponse carries text only. Keep every response adjacent to its tool call, then
+// send one multimodal input for the batch. This adds no user turn to the stored chat.
+fn collect_tool_images(parts: &mut Vec<ContentPart>, call_id: &str, attachments: &[MessageAttachment]) {
+    let mut labeled = false;
+    for attachment in attachments {
+        if attachment.attachment_type != AttachmentType::Image {
+            continue;
+        }
+        if let Some((mime, data)) = attachment.attachment_content.as_deref().and_then(parse_data_url) {
+            if !labeled {
+                parts.push(ContentPart::from_text(format!("工具调用 {call_id} 返回的图片")));
+                labeled = true;
+            }
+            parts.push(image_part(mime, data));
+        }
+    }
+}
+
+fn flush_tool_images(messages: &mut Vec<ChatMessage>, parts: &mut Vec<ContentPart>) {
+    if !parts.is_empty() {
+        messages.push(ChatMessage::user(std::mem::take(parts)));
+    }
+}
+
 pub fn build_chat_messages(
     init_message_list: &[(String, String, Vec<MessageAttachment>)],
 ) -> Vec<ChatMessage> {
@@ -470,6 +494,7 @@ pub fn build_chat_messages_with_context(
     }
 
     let mut chat_messages = Vec::new();
+    let mut pending_images = Vec::new();
     let mut pending_reasoning_content: Option<String> = None;
     for (message_type, content, attachment_list) in init_message_list.iter() {
         debug!(message_type, preview = %content.chars().take(50).collect::<String>(), "processing message");
@@ -479,6 +504,9 @@ pub fn build_chat_messages_with_context(
             continue;
         }
 
+        if message_type != "tool_result" {
+            flush_tool_images(&mut chat_messages, &mut pending_images);
+        }
         if message_type != "reasoning" && message_type != "response" && message_type != "assistant"
         {
             flush_pending_reasoning_message(&mut chat_messages, &mut pending_reasoning_content);
@@ -499,7 +527,7 @@ pub fn build_chat_messages_with_context(
                 if let Some(tool_call_id) = tool_call_id {
                     if !valid_tool_call_ids.contains(&tool_call_id) {
                         debug!(tool_call_id, "tool_result without matching tool_call; downgrading");
-                        chat_messages.push(ChatMessage::user(content));
+                        chat_messages.push(build_user_message_with_attachments(content, attachment_list));
                         continue;
                     }
                     debug!(tool_call_id, "using tool_call_id");
@@ -517,9 +545,10 @@ pub fn build_chat_messages_with_context(
                     let tool_response = ToolResponse::new(tool_call_id.clone(), tool_result);
                     debug!(tool_call_id, "created ToolResponse");
                     chat_messages.push(ChatMessage::from(tool_response));
+                    collect_tool_images(&mut pending_images, &tool_call_id, attachment_list);
                 } else {
                     debug!("missing tool_call_id; downgrading tool_result to user message");
-                    chat_messages.push(ChatMessage::user(content));
+                    chat_messages.push(build_user_message_with_attachments(content, attachment_list));
                 }
             }
             "response" | "assistant" => {
@@ -538,6 +567,7 @@ pub fn build_chat_messages_with_context(
             }
         }
     }
+    flush_tool_images(&mut chat_messages, &mut pending_images);
     flush_pending_reasoning_message(&mut chat_messages, &mut pending_reasoning_content);
     chat_messages
 }
@@ -551,7 +581,7 @@ pub fn sanitize_messages_for_non_native(
         .map(|(message_type, content, attachments)| {
             let sanitized_content = mcp_tool_comments::strip(content).into_owned();
             if message_type == "tool_result" {
-                (String::from("user"), sanitized_content, Vec::new())
+                (String::from("user"), sanitized_content, attachments.clone())
             } else {
                 (message_type.clone(), sanitized_content, attachments.clone())
             }
@@ -744,20 +774,20 @@ fn build_native_toolcall_paired_messages(
     init_message_list: &[(String, String, Vec<MessageAttachment>)],
 ) -> Vec<ChatMessage> {
     let mut chat_messages = Vec::new();
-    let mut tool_call_to_response: HashMap<String, String> = HashMap::new();
+    let mut tool_call_to_response: HashMap<String, (String, &[MessageAttachment])> = HashMap::new();
     let mut message_trace: Vec<String> = Vec::new();
     let mut pending_reasoning_content: Option<String> = None;
 
-    for (message_type, content, _) in init_message_list.iter() {
+    for (message_type, content, attachments) in init_message_list.iter() {
         if message_type == "tool_result" {
             if let Some(call_id) = extract_tool_call_id(content) {
                 if let Some(result) = extract_tool_result(content) {
                     // Old histories may use a bare database ID instead of the
                     // prefixed ID used by persisted non-native tool results.
                     if call_id.parse::<u64>().is_ok() {
-                        tool_call_to_response.insert(format!("mcp_tool_call_{}", call_id), result.clone());
+                        tool_call_to_response.insert(format!("mcp_tool_call_{}", call_id), (result.clone(), attachments));
                     }
-                    tool_call_to_response.insert(call_id, result);
+                    tool_call_to_response.insert(call_id, (result, attachments));
                 }
             }
         }
@@ -803,14 +833,17 @@ fn build_native_toolcall_paired_messages(
                     message_trace.push(format!("assistant:tool_calls={:?}", tool_call_ids));
                 }
 
+                let mut images = Vec::new();
                 for tool_call in assistant_message.content.tool_calls() {
-                    if let Some(response_content) = tool_call_to_response.get(&tool_call.call_id) {
+                    if let Some((response_content, attachments)) = tool_call_to_response.get(&tool_call.call_id) {
                         let tool_response =
                             ToolResponse::new(tool_call.call_id.clone(), response_content.clone());
                         chat_messages.push(ChatMessage::from(tool_response));
+                        collect_tool_images(&mut images, &tool_call.call_id, attachments);
                         message_trace.push(format!("tool:call_id={}", tool_call.call_id));
                     }
                 }
+                flush_tool_images(&mut chat_messages, &mut images);
             }
             "tool_result" => {}
             _ => {

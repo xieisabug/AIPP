@@ -13,6 +13,7 @@ pub(crate) mod reply_protocol;
 pub mod config;
 pub mod context_manager;
 pub mod conversation;
+pub(crate) mod tool_images;
 pub mod codex_app_server;
 pub mod claude_sdk;
 #[cfg(test)]
