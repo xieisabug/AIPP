@@ -50,25 +50,54 @@ impl MessageRef {
     }
 }
 
-/// 把引用解析成消息 ID。工作句柄指向那项工作的最终答复。
-pub fn resolve(conn: &Connection, reference: &MessageRef) -> Result<i64, String> {
-    let db = |e: rusqlite::Error| format!("读取引用失败: {e}");
-    match reference {
-        MessageRef::Message(id) => Ok(*id),
-        MessageRef::Exchange(id) => {
-            let row: Option<(String, Option<i64>)> = conn
-                .query_row(
-                    "SELECT e.state, (SELECT p.anchor FROM butler_peer_post p
-                        WHERE p.exchange_id=e.id AND p.leg='reply' AND p.outgoing=1)
-                       FROM butler_peer_exchange e WHERE e.id=?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(db)?;
-            let (state, anchor) = row.ok_or_else(|| format!("协作 #{id} 不存在或已删除"))?;
-            anchor.ok_or_else(|| format!("协作 #{id} 还没有可展示的答复（状态 {state}）"))
+/// 主动回信的发送锚点只定位来源，不代表回信正文。
+fn load_exchange(conn: &Connection, id: i64) -> Result<PreviewRow, String> {
+    let (state, anchor, manual, reply, sent_at, target) = conn.query_row(
+        "SELECT e.state, p.anchor, e.reply_key IS NOT NULL,
+                CASE WHEN e.reply_key IS NOT NULL THEN e.reply END, p.occurred_at, e.target
+           FROM butler_peer_exchange e
+           LEFT JOIN butler_peer_post p ON p.exchange_id=e.id AND p.outgoing=1
+             AND p.conversation_id=e.target
+             AND p.leg=CASE WHEN e.reply_key IS NULL THEN 'reply' ELSE 'manual_reply' END
+          WHERE e.id=?1",
+        [id],
+        |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, bool>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, i64>(5)?,
+        )),
+    ).optional().map_err(|e| format!("读取引用失败: {e}"))?
+        .ok_or_else(|| format!("协作 #{id} 不存在或已删除"))?;
+    let unavailable = || format!("协作 #{id} 还没有可展示的答复（状态 {state}）");
+    let mut row = load_message(conn, anchor.ok_or_else(unavailable)?)?;
+    if row.conversation_id != target {
+        return Err(format!("协作 #{id} 的答复不属于接收会话"));
+    }
+    if manual {
+        if state != "delivered" {
+            return Err(unavailable());
         }
+        row.content = reply.ok_or_else(unavailable)?;
+        row.created_time = sent_at.ok_or_else(unavailable)?;
+        row.manual_exchange_id = Some(id);
+    }
+    Ok(row)
+}
+
+fn load_message(conn: &Connection, id: i64) -> Result<PreviewRow, String> {
+    load(conn, id)
+        .map_err(|e| format!("读取消息 #{id} 失败: {e}"))?
+        .ok_or_else(|| format!("消息 #{id} 已删除或不存在"))
+}
+
+pub fn resolve(conn: &Connection, reference: &MessageRef) -> Result<PreviewRow, String> {
+    let db = |e: rusqlite::Error| format!("读取引用失败: {e}");
+    let message_id = match reference {
+        MessageRef::Message(id) => Ok(*id),
+        MessageRef::Exchange(id) => return load_exchange(conn, *id),
         MessageRef::Task(id) => {
             let row: Option<Option<i64>> = conn
                 .query_row(
@@ -97,12 +126,14 @@ pub fn resolve(conn: &Connection, reference: &MessageRef) -> Result<i64, String>
                 Some(Some(message)) => Ok(message),
             }
         }
-    }
+    }?;
+    load_message(conn, message_id)
 }
 
 #[derive(Debug, Clone)]
 pub struct PreviewRow {
     pub message_id: i64,
+    pub manual_exchange_id: Option<i64>,
     pub conversation_id: i64,
     pub conversation_kind: String,
     pub conversation_name: String,
@@ -134,6 +165,7 @@ pub fn load(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<Previ
             let content = super::butler_execution::agent_final_text(&body, metadata.as_deref()).unwrap_or(body);
             Ok(PreviewRow {
                 message_id: r.get(0)?,
+                manual_exchange_id: None,
                 conversation_id: r.get(1)?,
                 conversation_kind: r.get(2)?,
                 conversation_name: r.get(3)?,

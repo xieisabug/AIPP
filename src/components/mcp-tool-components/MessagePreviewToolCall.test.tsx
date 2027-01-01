@@ -79,6 +79,21 @@ describe("MessagePreviewToolCall", () => {
         expect(invoke).toHaveBeenCalledWith("get_message_preview", { viewerConversationId: 3, messageId: 42, workRef: null });
     });
 
+    it("should reopen a manual reply by exchange without exposing its silent tool anchor", async () => {
+        const work_ref = "exchange:435";
+        const result = JSON.stringify({ content: [{ text: JSON.stringify({ status: "preview_shown", work_ref }) }] });
+        expect(resolvePreviewReference(undefined, result)).toEqual({ workRef: work_ref });
+        mockInvokeHandler("get_message_preview", () => ({ ...preview("主动回信原文"), message_id: undefined, work_ref }));
+        const owner = { id: 8, conversation_id: 3, message_type: "response", content: "[[NO_REPLY]]" } as Message;
+        const saved = { kind: "message_preview" as const, request: { work_ref, title: "策划回复" },
+            anchor: 8, id: 1, request_id: "saved", occurred_ms: 1 };
+        const [row] = withPeerTimeline([owner], new Set(), [], 3, [saved]);
+        render(<>{row.butler_interaction}</>);
+        expect(await screen.findByText("主动回信原文")).toBeInTheDocument();
+        expect(screen.getByText("策划回复")).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledWith("get_message_preview", { viewerConversationId: 3, messageId: null, workRef: work_ref });
+    });
+
     it("should show the referenced reply with its author and source when the tool succeeded", async () => {
         mockInvokeHandler("get_message_preview", () => preview());
         render(<MessagePreviewToolCall {...props({ parameters: '{"work_ref":"exchange:5","title":"写作的初稿"}', currentToolCall: {

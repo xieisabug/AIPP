@@ -3,6 +3,7 @@ use super::*;
 fn row(kind: &str, content: &str) -> PreviewRow {
     PreviewRow {
         message_id: 42,
+        manual_exchange_id: None,
         conversation_id: 7,
         conversation_kind: kind.into(),
         conversation_name: "整理周报".into(),
@@ -14,6 +15,17 @@ fn row(kind: &str, content: &str) -> PreviewRow {
         archived: false,
         scheduled_task_name: None,
     }
+}
+
+#[test]
+fn test_manual_reply_reference_round_trips_without_the_tool_anchor() {
+    let mut source = row("butler_contact", "原文");
+    source.manual_exchange_id = Some(435);
+    let saved = json!(PreviewReference::from_row(&source));
+    assert_eq!(saved, json!({"work_ref":"exchange:435"}));
+    assert_eq!(reference_from_args(&saved), Ok(MessageRef::Exchange(435)));
+    source.manual_exchange_id = None;
+    assert_eq!(json!(PreviewReference::from_row(&source)), json!({"message_id":42}));
 }
 
 #[test]

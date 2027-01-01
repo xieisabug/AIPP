@@ -239,9 +239,14 @@ pub fn successful_preview_message_parameters(content: &str) -> Option<Value> {
     }
     let text_receipt = tool_result_content_text(&result).and_then(|text| serde_json::from_str::<Value>(text).ok());
     let receipt = tool_result_content_json(&result).or(text_receipt.as_ref()).or(result.parsed_output.as_ref());
-    if let Some(id) = receipt.filter(|r| r["status"] == "preview_shown")
-        .and_then(|r| r["message_id"].as_i64()).filter(|id| *id > 0) {
-        return Some(serde_json::json!({ "message_id": id, "title": result.parameters.as_ref().and_then(|p| p["title"].as_str()) }));
+    if let Some(receipt) = receipt.filter(|r| r["status"] == "preview_shown") {
+        let title = result.parameters.as_ref().and_then(|p| p["title"].as_str());
+        if let Some(id) = receipt["message_id"].as_i64().filter(|id| *id > 0) {
+            return Some(serde_json::json!({ "message_id": id, "title": title }));
+        }
+        if let Some(work_ref) = receipt["work_ref"].as_str().filter(|s| s.starts_with("exchange:")) {
+            return Some(serde_json::json!({ "work_ref": work_ref, "title": title }));
+        }
     }
     // Older receipts had no resolved id. Use the original reference for those only.
     result.parameters
@@ -2386,6 +2391,11 @@ mod tests {
                 "text":json!({"status":"preview_shown","message_id":71}).to_string()}]));
         assert_eq!(super::successful_preview_message_parameters(&by_work.content),
             Some(json!({"message_id":71,"title":"交付"})));
+        let manual = build_tool_result_message("preview_message", "Agent 工具",
+            json!({"title":"策划回信"}), json!([{"type":"text",
+                "text":json!({"status":"preview_shown","work_ref":"exchange:435"}).to_string()}]));
+        assert_eq!(super::successful_preview_message_parameters(&manual.content),
+            Some(json!({"work_ref":"exchange:435","title":"策划回信"})));
         let failed_result = by_work.content.split_once("Result:\n").unwrap().0.to_owned() + "Result:\nError: 消息已删除";
         assert!(super::successful_preview_message_parameters(&failed_result).is_none());
         let fallback = render_joined(&ok, &RenderContext { channel: "feishu", relay_origin: "aipp" }).unwrap();

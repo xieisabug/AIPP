@@ -13,8 +13,25 @@ use crate::mcp::builtin_mcp::templates::{is_butler_conversation_kind, GROUP_MEMB
 const EXCERPT_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+enum PreviewReference {
+    Message { message_id: i64 },
+    ManualReply { work_ref: String },
+}
+
+impl PreviewReference {
+    fn from_row(row: &PreviewRow) -> Self {
+        match row.manual_exchange_id {
+            Some(id) => Self::ManualReply { work_ref: format!("exchange:{id}") },
+            None => Self::Message { message_id: row.message_id },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct MessagePreview {
-    pub message_id: i64,
+    #[serde(flatten)]
+    reference: PreviewReference,
     pub conversation_id: i64,
     pub conversation_kind: String,
     /// 来源说明，例如「与写作助手的私聊」「定时任务《日报》」。
@@ -87,11 +104,10 @@ async fn build_preview(app: &AppHandle, viewer: i64, reference: MessageRef, loca
             .optional()
             .map_err(|e| format!("读取当前会话失败: {e}"))?;
         viewer_allowed(&kind.ok_or_else(|| format!("当前会话 #{viewer} 不存在"))?)?;
-        let id = message_preview::resolve(&conn, &reference)?;
-        let row = message_preview::load(&conn, id)
-            .map_err(|e| format!("读取消息 #{id} 失败: {e}"))?
-            .ok_or_else(|| format!("消息 #{id} 已删除或不存在"))?;
-        if local_card && matches!(row.conversation_kind.as_str(), "butler_proactive_run" | "butler_proactive_brief") {
+        let row = message_preview::resolve(&conn, &reference)?;
+        let id = row.message_id;
+        if local_card && row.manual_exchange_id.is_none()
+            && matches!(row.conversation_kind.as_str(), "butler_proactive_run" | "butler_proactive_brief") {
             let delivered = conn.query_row("SELECT EXISTS(SELECT 1 FROM butler_proactive_item i
                 JOIN butler_proactive_delivery_queue q ON q.item_id=i.id WHERE (q.brief_message_id=?1 OR (q.brief_message_id IS NULL AND i.prep_message_id=?1))
                 AND q.conversation_id=?2 AND q.message_id IS NOT NULL)", [id,viewer], |r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?;
@@ -107,7 +123,7 @@ async fn build_preview(app: &AppHandle, viewer: i64, reference: MessageRef, loca
             .and_then(|assistant| names.get(&assistant).cloned())
             .unwrap_or_else(|| "助手".to_string());
         Ok(MessagePreview {
-            message_id: row.message_id,
+            reference: PreviewReference::from_row(&row),
             conversation_id: row.conversation_id,
             conversation_kind: row.conversation_kind.clone(),
             source: source_label(&row, &author),
@@ -151,21 +167,21 @@ pub async fn tool(app: &AppHandle, current: i64, args: &Value) -> anyhow::Result
         let original = crate::db::butler_interactions::PREVIEW_ARGUMENTS
             .try_with(|raw| serde_json::from_str::<Value>(raw).ok()).ok().flatten();
         let title = original.as_ref().and_then(|value| value["title"].as_str());
-        let payload = json!({"message_id": preview.message_id, "title": title});
+        let mut payload = json!(preview.reference);
+        payload["title"] = json!(title);
         crate::db::butler_interactions::save_event(&conn, current, anchor, "message_preview",
             &uuid::Uuid::new_v4().to_string(), &payload.to_string())?;
         app.emit("butler_interactions_changed", current)?;
     }
-    Ok(json!({
-        "status": "preview_shown",
-        "message_id": preview.message_id,
-        "author": preview.author,
-        "source": preview.source,
-        "created_time": preview.created_time,
-        "chars": preview.content.chars().count(),
-        "excerpt": excerpt(&preview.content),
-        "note": "用户已看到完整原文，不要再复述；只补充你的判断或下一步。"
-    }))
+    let mut receipt = json!(preview.reference);
+    receipt["status"] = json!("preview_shown");
+    receipt["author"] = json!(preview.author);
+    receipt["source"] = json!(preview.source);
+    receipt["created_time"] = json!(preview.created_time);
+    receipt["chars"] = json!(preview.content.chars().count());
+    receipt["excerpt"] = json!(excerpt(&preview.content));
+    receipt["note"] = json!("用户已看到完整原文，不要再复述；只补充你的判断或下一步。");
+    Ok(receipt)
 }
 
 #[tauri::command]

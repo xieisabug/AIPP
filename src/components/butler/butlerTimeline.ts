@@ -79,7 +79,7 @@ export function withPeerTimeline(messages: Message[], unpublished: Set<number>, 
     for (const row of interactions) {
         if (row.kind === "artifact" && (row.anchor == null || !positions.has(row.anchor))) continue;
         if (row.kind === "message_preview") {
-            const key = `${row.anchor}:${row.request.message_id}`;
+            const key = `${row.anchor}:${row.request.message_id ?? row.request.work_ref}`;
             savedPreviews.set(key, (savedPreviews.get(key) ?? 0) + 1);
         }
         // 开工提示有独立的上报时间。即使所属回复属于内部协作，也要按该时间展示。
@@ -107,7 +107,7 @@ export function withPeerTimeline(messages: Message[], unpublished: Set<number>, 
         if (activity.conversation_id !== conversationId || !positions.has(owner)) continue;
         const request = nativeMessagePreview(activity);
         if (!request) continue;
-        const key = `${owner}:${request.message_id}`;
+        const key = `${owner}:${request.message_id ?? request.work_ref}`;
         const copies = savedPreviews.get(key) ?? 0;
         if (copies) {
             savedPreviews.set(key, copies - 1);

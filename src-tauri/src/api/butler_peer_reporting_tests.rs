@@ -57,4 +57,9 @@ fn reporting_watched_internal_request_forbids_direct_user_questions_and_reply_gu
 
     let reply_without_anchor = build_delivery_prompt(&ex, false, None, None).unwrap();
     assert!(!reply_without_anchor.contains("preview_message"), "没有锚点消息时不引导 preview_message");
+
+    let manual = Exchange { reply_key: Some("sent".into()), ..ex };
+    let prompt = build_delivery_prompt(&manual, false, None, None).unwrap();
+    assert!(prompt.contains("引用：work_ref=exchange:1") && prompt.contains("preview_message"));
+    assert!(!prompt.contains("message_id"));
 }

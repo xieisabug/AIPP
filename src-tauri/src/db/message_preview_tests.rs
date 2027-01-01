@@ -7,9 +7,9 @@ fn database() -> Connection {
         CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER,message_type TEXT,content TEXT,
             metadata_json TEXT,created_time TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE butler_main_state(butler_conversation_id INTEGER);
-        CREATE TABLE butler_peer_exchange(id INTEGER PRIMARY KEY,state TEXT);
+        CREATE TABLE butler_peer_exchange(id INTEGER PRIMARY KEY,state TEXT,target INTEGER,reply_key TEXT,reply TEXT);
         CREATE TABLE butler_peer_post(id INTEGER PRIMARY KEY,exchange_id INTEGER,conversation_id INTEGER,
-            leg TEXT,outgoing INTEGER,anchor INTEGER);
+            leg TEXT,outgoing INTEGER,anchor INTEGER,occurred_at TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE butler_task_result(task_conversation_id INTEGER,final_message_id INTEGER);
         CREATE TABLE scheduled_task(id INTEGER PRIMARY KEY,name TEXT,butler_mode INTEGER);
         CREATE TABLE scheduled_task_run(id INTEGER PRIMARY KEY,task_id INTEGER,run_id TEXT,
@@ -73,14 +73,49 @@ fn test_resolve_exchange_uses_recorded_reply_anchor() {
     let conn = database();
     let reply = message(&conn, 20, "response", "审稿意见", None);
     conn.execute_batch(&format!(
-        "INSERT INTO butler_peer_exchange VALUES (5,'delivered'),(6,'waiting');
+        "INSERT INTO butler_peer_exchange(id,state,target) VALUES (5,'delivered',20),(6,'waiting',20);
          INSERT INTO butler_peer_post(exchange_id,conversation_id,leg,outgoing,anchor) VALUES
             (5,20,'reply',1,{reply}),(5,10,'reply',0,999),(6,10,'request',1,998);"
     ))
     .unwrap();
-    assert_eq!(resolve(&conn, &MessageRef::Exchange(5)), Ok(reply));
+    let row = resolve(&conn, &MessageRef::Exchange(5)).unwrap();
+    assert_eq!(row.message_id, reply);
+    assert_eq!(row.manual_exchange_id, None);
     assert!(resolve(&conn, &MessageRef::Exchange(6)).unwrap_err().contains("还没有可展示的答复（状态 waiting）"));
     assert!(resolve(&conn, &MessageRef::Exchange(7)).unwrap_err().contains("不存在"));
+}
+
+#[test]
+fn test_manual_reply_uses_sent_body_and_time_not_silent_anchor_or_incoming_prompt() {
+    let conn = database();
+    let anchor = message(&conn, 20, "response", "[[NO_REPLY]]", None);
+    let incoming = message(&conn, 10, "user", "原消息和回信", None);
+    conn.execute_batch(&format!(
+        "INSERT INTO butler_peer_exchange VALUES (435,'delivered',20,'sent','策划的原文');
+         INSERT INTO butler_peer_post(exchange_id,conversation_id,leg,outgoing,anchor,occurred_at) VALUES
+            (435,20,'manual_reply',1,{anchor},'2027-01-01 11:46:28'),
+            (435,10,'reply',0,{incoming},'2027-01-01 11:46:29');"
+    )).unwrap();
+    let reference = MessageRef::Exchange(435);
+    let row = resolve(&conn, &reference).unwrap();
+    ensure_previewable(&row).unwrap();
+    assert_eq!(row.manual_exchange_id, Some(435));
+    assert_eq!(row.content, "策划的原文");
+    assert_eq!(row.created_time, "2027-01-01 11:46:28");
+    assert_eq!(row.assistant_id, Some(2));
+    assert_eq!(resolve(&conn, &MessageRef::Message(anchor)).unwrap().content, "[[NO_REPLY]]");
+    assert!(previewable(&conn, incoming).is_err());
+
+    conn.execute("UPDATE butler_peer_exchange SET state='reply_sending'", []).unwrap();
+    assert!(resolve(&conn, &reference).is_err());
+    conn.execute("UPDATE butler_peer_exchange SET state='delivered'", []).unwrap();
+    conn.execute("UPDATE message SET conversation_id=10 WHERE id=?1", [anchor]).unwrap();
+    assert!(resolve(&conn, &reference).unwrap_err().contains("不属于接收会话"));
+    conn.execute("UPDATE message SET conversation_id=20 WHERE id=?1", [anchor]).unwrap();
+    conn.execute("UPDATE message SET metadata_json=?1 WHERE id=?2", params![r#"{"origin":"internal"}"#, anchor]).unwrap();
+    assert!(ensure_previewable(&resolve(&conn, &reference).unwrap()).is_err());
+    conn.execute("DELETE FROM message WHERE id=?1", [anchor]).unwrap();
+    assert!(resolve(&conn, &reference).is_err());
 }
 
 #[test]
@@ -94,9 +129,9 @@ fn test_resolve_task_and_scheduled_run_use_final_message() {
             (1,'run-ok','2026-11-12 08:00',60,{run_final}),(1,'run-failed','2026-11-12 09:00',NULL,NULL);"
     ))
     .unwrap();
-    assert_eq!(resolve(&conn, &MessageRef::Task(30)), Ok(task_final));
+    assert_eq!(resolve(&conn, &MessageRef::Task(30)).unwrap().message_id, task_final);
     assert!(resolve(&conn, &MessageRef::Task(31)).unwrap_err().contains("还没有最终答复"));
-    assert_eq!(resolve(&conn, &MessageRef::ScheduledRun("run-ok".into())), Ok(run_final));
+    assert_eq!(resolve(&conn, &MessageRef::ScheduledRun("run-ok".into())).unwrap().message_id, run_final);
     assert!(resolve(&conn, &MessageRef::ScheduledRun("run-failed".into())).unwrap_err().contains("没有保留可展示的产出"));
     assert!(resolve(&conn, &MessageRef::ScheduledRun("missing".into())).unwrap_err().contains("不存在"));
 }

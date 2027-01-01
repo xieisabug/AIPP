@@ -112,6 +112,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
             for (const [segment, code, fence] of message.content.matchAll(toolSegments)) {
                 if (code || fence || body.includes(segment) || segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING")) continue;
                 const { name, callId } = completeTool(segment, calls);
+                if (name === "preview_message" && callId && calls?.get(callId)?.status === "failed") continue;
                 if ((name === "preview_message" || name === "show_artifact" || (callId && scheduledChange(name, calls?.get(callId)?.parameters))) && !(callId && positionedCalls?.has(callId))) shownPreviews.push(segment);
             }
         }
@@ -125,7 +126,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 if (name === "schedule_task" && !change) return "";
                 // 失败的预览和问答没有可见卡片，保留标记只会产生空白气泡。方案比选会显示失败原因。
                 if (callId && calls?.get(callId)?.status === "failed"
-                    && isButlerInteractionTool(name) && name !== "present_choices") return "";
+                    && (name === "preview_message" || isButlerInteractionTool(name)) && name !== "present_choices") return "";
                 if (isButlerInteractionTool(name) || (!pending && (isResultCardTool(name) || change) && !segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING"))) {
                     if (delivery && !pending) return segment;
                     shownPreviews.push(segment);

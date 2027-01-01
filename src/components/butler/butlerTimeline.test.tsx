@@ -144,6 +144,38 @@ it("restores a successful forwarded reply from native history once per invocatio
     expect(cards([], [{ ...activity, status: "failed" }, { ...activity, conversation_id: 21 }])).toHaveLength(0);
 });
 
+it("should match saved manual replies to native receipts by exchange in the same turn", () => {
+    const messages = [raw(1, "user", "转发"), raw(2, "response", "已转发")];
+    const saved = { id: 5, anchor: 2, request_id: "saved", occurred_ms: at(2).getTime(),
+        kind: "message_preview" as const, request: { work_ref: "exchange:435" } };
+    const activities: AgentActivityEvent[] = [436, 435].map(id => ({
+        conversation_id: 20, response_message_id: 2, item_id: String(id), sequence: id,
+        agent_kind: "codex_app_server", kind: "tool", status: "success", title: "aipp_t7_preview_message",
+        output: JSON.stringify({ status: "preview_shown", work_ref: "exchange:" + id }),
+    }));
+    const cards = withPeerTimeline(messages, new Set(), [], 20, [saved], [], undefined, undefined, activities)
+        .filter(row => row.butler_interaction);
+    expect(cards).toHaveLength(2);
+    for (const id of [435, 436]) {
+        expect(cards).toContainEqual(expect.objectContaining({ butler_interaction: expect.objectContaining({
+            props: expect.objectContaining({ parameters: JSON.stringify({ work_ref: "exchange:" + id }) }),
+        }) }));
+    }
+});
+
+it("should omit failed preview retries from compact chat while keeping the answer", () => {
+    const marker = (id: number) => '<!-- MCP_TOOL_CALL:{"tool_name":"preview_message","call_id":' + id + '} -->';
+    const messages = [raw(1, "user", "转发"), raw(2, "response", marker(9)),
+        { ...raw(3, "response", marker(10) + "已收到回信"), butler_final_text: "已收到回信" }];
+    const calls = new Map<number, MCPToolCallUpdateEvent>();
+    for (const id of [9, 10]) {
+        calls.set(id, { conversation_id: 20, message_id: id - 7, call_id: id,
+            tool_name: "preview_message", status: "failed", error: "引用失败" });
+    }
+    expect(withPeerTimeline(messages, new Set(), [], 20, [], [], calls).map(row => row.content))
+        .toEqual(["转发", "已收到回信"]);
+});
+
 it.each(["preview_message", "show_artifact"])("retains %s before the final-text boundary and replaces its marker with the stored call", tool => {
     const marker = '<!-- MCP_TOOL_CALL:{"tool_name":"' + tool + '","call_id":9} -->';
     const messages = [raw(1, "user", "转发"), { ...raw(2, "response", "过程。" + marker + "已转发"), butler_final_text: "已转发" }];

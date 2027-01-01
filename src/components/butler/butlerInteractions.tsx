@@ -11,7 +11,7 @@ import type { InlineInteractionItem } from "@/components/ConversationUI";
 import type { AgentActivityEvent, MCPToolCallUpdateEvent } from "@/data/Conversation";
 import ButlerInteractionResult from "./ButlerInteractionResult";
 import InlineCodePreviewCard from "@/components/InlineCodePreviewCard";
-import MessagePreviewToolCall, { receiptMessageId } from "@/components/mcp-tool-components/MessagePreviewToolCall";
+import MessagePreviewToolCall, { receiptPreviewTarget, type PreviewTarget } from "@/components/mcp-tool-components/MessagePreviewToolCall";
 import { isRecord, splitToolName } from "@/components/permission/toolCallView";
 import InlineChoicesCard from "@/components/choices/InlineChoicesCard";
 import ArtifactToolCall, { parseShowArtifactResult, type ShowArtifactResult } from "@/components/mcp-tool-components/ArtifactToolCall";
@@ -22,7 +22,7 @@ export type InteractionRow = Position & (
     | { kind: "file"; request?: { title?: string; count?: number } | null }
     | { kind: "choices" }
     | { kind: "code"; request: { parameters: string; status?: string } }
-    | { kind: "message_preview"; request: { message_id: number } }
+    | { kind: "message_preview"; request: PreviewTarget & { title?: string | null } }
     | { kind: "artifact"; request: ShowArtifactResult }
     | { kind: "task" }
     | { kind: "report"; request: { text: string; call_id?: number } }
@@ -127,8 +127,8 @@ export function nativeMessagePreview(activity: AgentActivityEvent) {
     if (typeof tool !== "string") return;
     const parsed = splitToolName(tool);
     if (parsed.name !== "preview_message" || (parsed.server && parsed.server !== "aipp")) return;
-    const id = receiptMessageId(meta.rawResult) ?? receiptMessageId(meta.result) ?? receiptMessageId(activity.output);
-    if (!id) return;
+    const target = receiptPreviewTarget(meta.rawResult) ?? receiptPreviewTarget(meta.result) ?? receiptPreviewTarget(activity.output);
+    if (!target) return;
     const args = activity.input ?? meta.arguments;
-    return { message_id: id, title: isRecord(args) && typeof args.title === "string" ? args.title : undefined };
+    return { ...target, title: isRecord(args) && typeof args.title === "string" ? args.title : undefined };
 }

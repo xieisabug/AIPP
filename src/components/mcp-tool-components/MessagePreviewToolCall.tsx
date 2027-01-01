@@ -9,7 +9,8 @@ import type { McpToolComponentProps } from "@/services/mcpToolComponentRegistry"
 
 /** 后端 `get_message_preview` 的返回（`api/message_preview.rs::MessagePreview`）。 */
 export interface MessagePreviewData {
-    message_id: number;
+    message_id?: number;
+    work_ref?: string;
     conversation_id: number;
     conversation_kind: string;
     source: string;
@@ -46,9 +47,11 @@ const toMessageId = (value: unknown): number | undefined => {
     return typeof id === "number" && Number.isInteger(id) && id > 0 ? id : undefined;
 };
 
-/** 回执里的 message_id：Agent 工具把回执 JSON 放在 text 内容里，也兼容 json 内容。 */
-export const receiptMessageId = (result: unknown): number | undefined => {
-    const visit = (node: unknown): number | undefined => {
+export type PreviewTarget = { message_id: number; work_ref?: never } | { work_ref: string; message_id?: never };
+
+/** 主动回信只有协作号。其他成功回执使用已解析的答复消息号。 */
+export const receiptPreviewTarget = (result: unknown): PreviewTarget | undefined => {
+    const visit = (node: unknown): PreviewTarget | undefined => {
         if (typeof node === "string") return visit(parseJson(node));
         if (Array.isArray(node)) {
             for (const item of node) {
@@ -58,21 +61,28 @@ export const receiptMessageId = (result: unknown): number | undefined => {
             return undefined;
         }
         if (!isRecord(node)) return undefined;
-        if (node.status === "preview_shown") return toMessageId(node.message_id);
+        if (node.status === "preview_shown") {
+            const id = toMessageId(node.message_id);
+            if (id) return { message_id: id };
+            if (typeof node.work_ref === "string" && /^exchange:[1-9]\d*$/.test(node.work_ref)) {
+                return { work_ref: node.work_ref };
+            }
+            return undefined;
+        }
         return visit(node.content) ?? visit(node.text) ?? visit(node.json);
     };
     return visit(result);
 };
 
 /**
- * 卡片要展示哪一条：执行成功后以回执里解析好的 message_id 为准（work_ref 不再重新解析），
+ * 执行成功后以回执里解析好的消息号或主动回信协作号为准，
  * 否则用调用参数里的 message_id / work_ref。
  */
 export function resolvePreviewReference(parameters?: string, result?: string): MessagePreviewReference | null {
     const args = parseJson(parameters);
     const title = isRecord(args) && typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
-    const resolved = receiptMessageId(result);
-    if (resolved) return { messageId: resolved, title };
+    const resolved = receiptPreviewTarget(result);
+    if (resolved) return { messageId: resolved.message_id, workRef: resolved.work_ref, title };
     if (!isRecord(args)) return null;
     const messageId = toMessageId(args.message_id);
     const workRef = typeof args.work_ref === "string" && args.work_ref.trim() ? args.work_ref.trim() : undefined;
@@ -158,7 +168,7 @@ const MessagePreviewToolCall: React.FC<McpToolComponentProps> = (props) => {
         <figure
             className="my-2 w-full max-w-3xl overflow-hidden rounded-lg border border-border bg-muted/30"
             data-aipp-slot="message-preview"
-            data-message-preview-id={preview.message_id}
+            data-message-preview-id={preview.message_id ?? preview.work_ref}
         >
             <figcaption className="flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground">
                 <MessageSquareQuote className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
