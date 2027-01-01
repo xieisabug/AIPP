@@ -13,6 +13,8 @@ mod external_channels;
 mod feishu;
 mod host_bridge;
 mod mcp;
+#[cfg(all(feature = "review-eval", desktop))]
+pub use mcp::tool_review::review_eval::run_review_eval;
 mod plugin;
 mod scheduler;
 mod proactive;
