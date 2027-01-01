@@ -1649,6 +1649,29 @@ impl MCPDatabase {
         Ok(rows > 0)
     }
 
+    /// 同一会话中当前调用之前已成功的 `write_file` 参数（新到旧），供审核前核对脚本版本。
+    pub fn recent_successful_write_files(
+        &self,
+        conversation_id: i64,
+        before_call_id: i64,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT parameters FROM mcp_tool_call \
+             WHERE conversation_id = ?1 AND id < ?2 AND tool_name = 'write_file' AND status = 'success' \
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![conversation_id, before_call_id, limit as i64],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn get_mcp_tool_calls_by_conversation(
         &self,
         conversation_id: i64,
