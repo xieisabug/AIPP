@@ -93,6 +93,22 @@ mod tests {
         assert!(late.contains("用户此刻不在场"));
     }
 
+    #[test]
+    fn test_unattended_contract_distinguishes_empty_fixed_operations_from_denial() {
+        let scheduled = Utc::now();
+        let previous = "上一次运行：未完成。操作授权列表为空，缺少仓库读取和推送授权。";
+        let prompt = unattended_contract(
+            &task("if_needed"), 3, scheduled, scheduled, "私聊", Some(previous),
+        );
+        let (rules, history) = prompt.split_once("以下历史记录仅供参考").unwrap();
+        assert!(history.contains("不能据此判断本次权限"));
+        assert!(history.contains(previous));
+        assert!(rules.contains("available 为空，只表示没有可按编号执行的固定操作"));
+        assert!(rules.contains("继续在任务范围内调用所需工具，动态操作按实际调用审核"));
+        assert!(rules.contains("不得改用动态调用绕过"));
+        assert!(rules.contains("AIPP 最终拒绝后不得重试或换通道绕过"));
+    }
+
     // ── 工具调用辅助 ─────────────────────────────────────────────────
 
     #[test]

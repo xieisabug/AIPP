@@ -784,15 +784,16 @@ pub(crate) fn unattended_contract(
         ),
         _ => format!("你的最终回复会以你的身份发到{deliver_target}，每次都会发送。"),
     };
-    let previous = previous.map(|p| format!("\n{p}")).unwrap_or_default();
+    let previous = previous.map(|p| format!("\n以下历史记录仅供参考，不能据此判断本次权限。\n{p}")).unwrap_or_default();
     format!(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
-- 执行前检查本任务操作授权。固定命令优先用 run_authorized_operation 查询并按编号执行。授权失效、缺失或被拒绝时不要换通道绕过，首行单独写 [TASK_FAILED]，下一行说明缺口。\n\
+- 执行固定操作前，用 run_authorized_operation 查询本任务的预授权清单，匹配时按编号执行，不得改写参数。已声明的必需固定操作缺少授权或授权失效时，停止该操作，不得改用动态调用绕过。\n\
+- 查询成功但 available 为空，只表示没有可按编号执行的固定操作。其他步骤继续在任务范围内调用所需工具，动态操作按实际调用审核。不要仅凭空列表报告缺少权限或任务失败。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
 - 任务完成后，{delivery}直接写给用户，不要复述这段说明。\n\
 - 最终答复必须是实际结果。需要联网检索或执行操作时先调用工具，不得将准备、正在执行或工具调用文本作为结果。仅完成部分要求且有可用成果时，首行单独写 {TASK_PARTIAL}，随后给出可用成果和缺口。工具曾出错但最终完成全部要求时正常回复。\n\
 - 如果关键步骤失败且没有其他办法完成任务，最终回复首行单独写 {TASK_FAILED}，下一行起简述原因和未完成的部分。系统会记录失败，不会把它当成成果发送。已换用其他方式完成、或检查成功但没有新内容时不用此标记。\n\
-- 自动审核没通过的操作会被拒绝或交给总管家裁决；被拒绝的操作不要反复尝试，在最终回复里说明卡在哪一步。\n\
+- AIPP 自动审核未通过的操作会被拒绝或交给总管家裁决。AIPP 最终拒绝后不得重试或换通道绕过，在最终回复里说明具体受阻步骤和实际原因。\n\
 - 任务已经完成、条件已经达成、不需要再运行时，用 schedule_task 的 pause 暂停本任务（task_id={id}）。{previous}\n</scheduled_task_run>",
         name = task.name,
         id = task.id,

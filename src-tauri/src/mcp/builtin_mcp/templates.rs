@@ -798,7 +798,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "run_authorized_operation".into(),
-                description: "List available operations with {}. Execute one user-approved fixed operation with its id. Never supply arguments or substitute a shell command. Check actual outcome.".into(),
+                description: "List pre-approved fixed operations with {}. An empty list says nothing about access to other tools, which follow their own review rules. Execute a listed operation by id only. Never supply arguments or substitute a shell command. Check actual outcome.".into(),
                 input_schema: serde_json::json!({"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false}),
             },
             BuiltinToolInfo {
