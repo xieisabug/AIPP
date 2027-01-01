@@ -274,6 +274,9 @@ function useDismissSuggestion(formRef: React.RefObject<HTMLFormElement | null>, 
     useEffect(() => {
         if (!open) return;
         const panel = formRef.current?.closest<HTMLElement>('[role="dialog"]');
+        // Radix 打开模态框时会将背景标为 aria-hidden。捕获阶段也要让出事件，
+        // 否则审批按钮还没收到点击，意见框就会拦截并抢回焦点。
+        const isBehindModal = () => panel?.getAttribute("aria-hidden") === "true";
         const requestDismiss = () => {
             if (!hasDraft) {
                 onCancel();
@@ -286,7 +289,7 @@ function useDismissSuggestion(formRef: React.RefObject<HTMLFormElement | null>, 
             panel?.animate?.(frames, { duration: 280, easing: "ease-in-out" });
         };
         const onOutside = (event: MouseEvent) => {
-            if (panel?.contains(event.target as Node)) return;
+            if (isBehindModal() || panel?.contains(event.target as Node)) return;
             if (hasDraft) {
                 // 阻止同一次点击触发底层的会话切换等操作。
                 if (event.type !== "pointerdown") event.preventDefault();
@@ -295,7 +298,7 @@ function useDismissSuggestion(formRef: React.RefObject<HTMLFormElement | null>, 
             if (event.type === "mousedown") requestDismiss();
         };
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && !event.isComposing) {
+            if (event.key === "Escape" && !event.isComposing && !isBehindModal()) {
                 event.preventDefault();
                 if (hasDraft) event.stopPropagation();
                 requestDismiss();

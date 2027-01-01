@@ -6,6 +6,7 @@ import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/
 import { useChatSelectionReview, type ActiveTextSelection } from "./ChatSelectionReview";
 import { ChatSelectionComposerContext } from "./chatSelectionContext";
 import OfficeInlineReviewPane from "@/components/office/OfficeInlineReviewPane";
+import { OperationPermissionDialog } from "@/components/OperationPermissionDialog";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
@@ -74,6 +75,49 @@ function selectTextInNode(node: Node, start: number, end: number) {
 }
 
 describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
+    it.each(["", "更精简"])("should prioritize the approval dialog when the draft is %j", async (comment) => {
+        const user = userEvent.setup();
+        const drafts = createConversationDraftStore();
+        render(
+            <ConversationDraftContext.Provider value={drafts}>
+                <SelectionHarness onDiscussInChat={vi.fn()} />
+            </ConversationDraftContext.Provider>,
+        );
+        const text = screen.getByTestId("ai-text");
+        selectTextInNode(text.firstChild!, 0, 10);
+        fireEvent.mouseUp(text, { clientX: 200, clientY: 160 });
+        await user.click(await screen.findByRole("button", { name: "提意见" }));
+        const field = screen.getByLabelText("修改意见");
+        if (comment) await user.type(field, comment);
+        const toolbar = screen.getByTestId("chat-selection-toolbar");
+        toolbar.animate = vi.fn();
+
+        const decide = vi.fn();
+        const approval = render(
+            <OperationPermissionDialog
+                isOpen
+                onDecision={decide}
+                request={{
+                    request_id: "other",
+                    assistant_name: "其他助手",
+                    conversation_id: 23,
+                    operation: "read_file",
+                    path: "report.txt",
+                }}
+            />,
+        );
+        const dialog = await screen.findByRole("alertdialog");
+        await user.keyboard("{Escape}");
+        await user.click(within(dialog).getByRole("button", { name: "允许一次" }));
+        expect(decide).toHaveBeenCalledExactlyOnceWith("other", "allow");
+        expect(toolbar.animate).not.toHaveBeenCalled();
+        approval.unmount();
+
+        expect(screen.getByLabelText("修改意见")).toHaveValue(comment);
+        await user.type(field, "一点{Enter}");
+        expect(drafts.getSelections("conv-1")[0]).toMatchObject({ comment: comment + "一点" });
+    });
+
     it("centers the toolbar above mouseup and moves it below near the top edge", async () => {
         render(
             <ConversationDraftContext.Provider value={createConversationDraftStore()}>
