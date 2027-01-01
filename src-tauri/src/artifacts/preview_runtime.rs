@@ -228,38 +228,29 @@ impl Servers {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Framework {
-    React,
-    Vue,
-}
-
 /// Called only on a blocking worker, including template and dependency setup.
 pub(super) fn start_server(
-    utils: &SharedPreviewUtils, framework: Framework, project: &Path, port: u16, install: bool,
+    utils: &SharedPreviewUtils, project: &Path, port: u16, install: bool,
 ) -> Result<Child, Box<dyn std::error::Error>> {
     let bun = utils.get_bun_executable()?;
     let manifest = project.join("package.json");
     if !manifest.exists() {
         return Err(format!("package.json 不存在: {manifest:?}").into());
     }
-    if matches!(framework, Framework::React) {
-        utils.setup_bunfig_cache(project)?;
-    }
-    if install || !project.join("node_modules").exists() {
-        let output = background_command(&bun).args(["install", "--force"]).current_dir(project)
+    if install {
+        let output = background_command(&bun)
+            .args(["install", "--frozen-lockfile", "--cache-dir"])
+            .arg(utils.bun_cache_directory()?)
+            .current_dir(project)
             .output().map_err(|e| format!("无法执行 bun install: {e}"))?;
         if !output.status.success() {
             return Err(format!("Bun install 失败:\nStderr: {}\nStdout: {}",
                 String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout)).into());
         }
+        std::fs::write(project.join("node_modules/.aipp-ready"), b"")?;
     }
-    let mut command = background_group_command(bun);
-    match framework {
-        Framework::React => command.args(["x", "vite"]),
-        Framework::Vue => command.args(["run", "dev", "--"]),
-    };
-    command.args(["--port", &port.to_string(), "--strictPort", "--host", "127.0.0.1"])
+    background_group_command(bun)
+        .args(["run", "dev", "--", "--port", &port.to_string(), "--strictPort", "--host", "127.0.0.1"])
         .current_dir(project).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("无法启动 Vite 服务器: {e}").into())
 }

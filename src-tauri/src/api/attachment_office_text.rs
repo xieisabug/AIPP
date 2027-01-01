@@ -126,8 +126,16 @@ pub(crate) fn extract(reader: impl Read + Seek, kind: crate::db::conversation_db
         AttachmentType::Word => paragraphs(&mut parts, "word/document.xml", &mut out)?,
         AttachmentType::Excel => spreadsheet(&mut parts, &mut out)?,
         AttachmentType::PowerPoint => {
-            let mut slides: Vec<u32> = parts.archive.file_names().filter_map(|p|
-                p.strip_prefix("ppt/slides/slide")?.strip_suffix(".xml")?.parse().ok()).collect();
+            let mut slides = Vec::new();
+            for name in parts.archive.file_names() {
+                let name = name?;
+                if let Some(number) = name.strip_prefix("ppt/slides/slide")
+                    .and_then(|path| path.strip_suffix(".xml"))
+                    .and_then(|index| index.parse::<u32>().ok())
+                {
+                    slides.push(number);
+                }
+            }
             slides.sort_unstable();
             for slide in slides {
                 append(&mut out, &format!("[slide{slide}.xml]\n"))?;

@@ -35,7 +35,8 @@ pub fn permissions(bytes: &[u8], source: &Source) -> Result<BTreeMap<String,u32>
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() { continue; }
-        if let Some(path) = entry.name().split_once('/').and_then(|(_,p)| p.strip_prefix(&prefix)) {
+        let name = entry.name().map_err(|e| e.to_string())?;
+        if let Some(path) = name.split_once('/').and_then(|(_,p)| p.strip_prefix(&prefix)) {
             result.insert(safe_path(path)?, entry.unix_mode().unwrap_or(0o644) & 0o777);
         }
     }
@@ -48,7 +49,8 @@ pub fn unpack(bytes: &[u8], source: &Source) -> Result<Files, String> {
     let mut files = Files::new(); let mut names = HashSet::new(); let mut total = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some((_, relative)) = entry.name().split_once('/') else { continue; };
+        let name = entry.name().map_err(|e| e.to_string())?;
+        let Some((_, relative)) = name.split_once('/') else { continue; };
         let prefix = format!("{}/", safe_path(&source.path)?);
         let Some(path) = relative.strip_prefix(&prefix) else { continue; };
         if path.is_empty() || entry.is_dir() { continue; }

@@ -18,6 +18,24 @@ pub struct TemplateCache {
     pub deps_hash: String,
 }
 
+impl TemplateCache {
+    // The database cache is shared by all previews of a framework. Check this
+    // particular copy too, otherwise opening one preview can mask stale siblings.
+    pub fn matches_copy(&self, dir: &std::path::Path, current: &str) -> bool {
+        self.files_hash == current
+            && fs::read_to_string(dir.join(".aipp-template-hash")).is_ok_and(|hash| hash == current)
+    }
+
+    // An interrupted Bun install may already have created node_modules.
+    pub fn dependencies_ready(&self, dir: &std::path::Path, current: &str) -> bool {
+        self.deps_hash == current && dir.join("node_modules/.aipp-ready").is_file()
+    }
+}
+
+#[cfg(test)]
+#[path = "shared_components_tests.rs"]
+mod tests;
+
 /// 共享的预览服务器管理工具
 pub struct SharedPreviewUtils {
     app_handle: AppHandle,
@@ -289,6 +307,7 @@ impl SharedPreviewUtils {
         &self,
         source: &PathBuf,
         dest: &PathBuf,
+        files_hash: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if dest.exists() {
             fs::remove_dir_all(dest)?;
@@ -297,6 +316,7 @@ impl SharedPreviewUtils {
 
         // 递归复制文件
         self.copy_dir_recursively(source, dest)?;
+        fs::write(dest.join(".aipp-template-hash"), files_hash)?;
 
         Ok(())
     }
@@ -373,35 +393,8 @@ impl SharedPreviewUtils {
         Err(format!("模板源路径不存在: {:?}", template_path).into())
     }
 
-    /// 修改 bunfig.toml 中的缓存目录
-    pub fn setup_bunfig_cache(
-        &self,
-        project_path: &std::path::Path,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let app_data_dir = self
-            .app_handle
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("无法获取应用数据目录: {}", e))?;
-
-        let bunfig_path = project_path.join("bunfig.toml");
-        if bunfig_path.exists() {
-            println!("🔧 [SharedSetup] 修改 bunfig.toml 中的 install.cache.dir 为应用数据目录");
-            let mut bunfig_content = fs::read_to_string(&bunfig_path)?;
-            let cache_path = app_data_dir.join("bun").join("install").join("cache");
-
-            // For Windows, ensure double backslashes are used
-            let cache_path_str = if cfg!(target_os = "windows") {
-                cache_path.to_string_lossy().replace("\\", "\\\\")
-            } else {
-                cache_path.to_string_lossy().to_string()
-            };
-
-            bunfig_content = bunfig_content.replace("~/.bun/install/cache", &cache_path_str);
-            fs::write(&bunfig_path, bunfig_content)?;
-        }
-
-        Ok(())
+    pub fn bun_cache_directory(&self) -> Result<PathBuf, tauri::Error> {
+        Ok(self.app_handle.path().app_data_dir()?.join("bun").join("install").join("cache"))
     }
 
     /// 清除模板缓存（删除缓存目录和数据库记录）

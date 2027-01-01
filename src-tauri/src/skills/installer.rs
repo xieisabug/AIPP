@@ -468,7 +468,8 @@ pub(crate) fn extract_zip_bytes_to_dir_with_limits(
                 mib(limits.max_expanded_bytes)
             ));
         }
-        validate_archive_entry_path(file.name(), file.unix_mode())?;
+        let name = file.name().map_err(|e| format!("Invalid ZIP entry name: {e}"))?;
+        validate_archive_entry_path(&name, file.unix_mode())?;
         let enclosed = file.enclosed_name().ok_or("Skill archive contains an unsafe path")?;
         let file_path = output_dir.join(enclosed);
 
@@ -476,7 +477,7 @@ pub(crate) fn extract_zip_bytes_to_dir_with_limits(
             fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
         }
 
-        if file.name().ends_with('/') {
+        if name.ends_with('/') {
             continue;
         }
 

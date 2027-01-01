@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use super::preview_runtime::{start_server, Framework, Servers, Session};
+use super::preview_runtime::{start_server, Servers, Session};
 use super::shared_components::{SharedPreviewUtils, TemplateCache};
 
 static SERVERS: LazyLock<Servers> = LazyLock::new(Servers::default);
@@ -56,7 +56,7 @@ impl ReactPreviewManager {
                 let (project, install) = self.setup_template_project(
                     &id, &component_code, &component_name, &target, request.as_deref(),
                 )?;
-                start_server(&self.shared_utils, Framework::React, &project, port, install)
+                start_server(&self.shared_utils, &project, port, install)
             })
         }).await.map_err(|e| e.to_string())??;
 
@@ -142,13 +142,13 @@ impl ReactPreviewManager {
             println!("🔍 [Setup] 缓存依赖哈希: {}", cache.deps_hash);
 
             // 检查文件是否需要更新
-            if cache.files_hash == current_files_hash && preview_dir.exists() {
+            if cache.matches_copy(&preview_dir, &current_files_hash) {
                 need_copy_files = false;
                 println!("✅ [Setup] 模板文件无变化，跳过复制");
             }
 
             // 检查依赖是否需要更新
-            if cache.deps_hash == current_deps_hash && preview_dir.join("node_modules").exists() {
+            if !need_copy_files && cache.dependencies_ready(&preview_dir, &current_deps_hash) {
                 need_install_deps = false;
                 println!("✅ [Setup] 依赖文件无变化，跳过安装");
             }
@@ -159,7 +159,7 @@ impl ReactPreviewManager {
         // 如果需要复制文件
         if need_copy_files {
             println!("📂 [Setup] 开始复制模板文件...");
-            self.shared_utils.copy_template(&template_source, &preview_dir)?;
+            self.shared_utils.copy_template(&template_source, &preview_dir, &current_files_hash)?;
             println!("✅ [Setup] 模板文件复制完成");
         }
 
@@ -225,7 +225,7 @@ impl ReactPreviewManager {
         &self, preview_id: &str, project: &std::path::Path, install: bool,
     ) -> Result<Session, String> {
         SERVERS.launch(preview_id, 42000..52000, |port| {
-            start_server(&self.shared_utils, Framework::React, project, port, install)
+            start_server(&self.shared_utils, project, port, install)
         })
     }
 

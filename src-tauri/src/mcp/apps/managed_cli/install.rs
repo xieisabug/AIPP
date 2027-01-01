@@ -159,7 +159,8 @@ fn unpack(
                 continue;
             }
             let regular = entry.unix_mode().is_none_or(|m| matches!(m & 0o170000, 0 | 0o100000));
-            extract(&entry.name().to_owned(), regular, entry.size(), &mut entry)?;
+            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+            extract(&name, regular, entry.size(), &mut entry)?;
         }
     }
     Ok(())

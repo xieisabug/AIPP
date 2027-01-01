@@ -12,7 +12,8 @@ pub fn resolve(preview: &mut Preview, archive: &[u8]) -> Result<(),String> {
     let mut apps=HashMap::<String,Value>::new(); let mut mcps=HashMap::<String,Value>::new();
     for i in 0..zip.len() {
         let mut entry=zip.by_index(i).map_err(|e|e.to_string())?;
-        let parts:Vec<_>=entry.name().split('/').map(str::to_string).collect();
+        let name = entry.name().map_err(|e| e.to_string())?;
+        let parts:Vec<_>=name.split('/').map(str::to_string).collect();
         if parts.len()!=4 || parts[1]!="plugins" || ![".app.json",".mcp.json"].contains(&parts[3].as_str()) {continue;}
         if entry.size()>1024*1024 {return Err("插件依赖清单超过 1 MiB".into());}
         let mut bytes=Vec::new(); entry.by_ref().take(1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;

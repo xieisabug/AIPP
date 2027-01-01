@@ -11,6 +11,10 @@
 - 拉取时附加 `max_bytes=4194304`。按实际 JSON 大小和条数中先到的上限分页。超出单页的密文单独返回下载描述，使用 `GET /v1/sync/chunks/download/{seq}?offset=字节位置` 下载。客户端校验每块及完整密文摘要，本机只暂存密文，解密并完成原有入库流程后再推进游标。
 - 换钥与旧空间迁移仍使用原有暂存验证接口及其单对象大小限制。使用 [双设备同步基线](SYNC_BASELINE.md) 做中断及公网对照。
 
+## 依赖版本
+
+Docker 构建和本地安装共用 `requirements.txt` 中的运行时版本约束。更新依赖时在本目录运行 `uv pip compile pyproject.toml --python-version 3.12 --universal --upgrade --output-file requirements.txt`，重新安装并运行测试。仅供测试使用的 HTTP 客户端和证书包在 `dev` 中声明。已部署服务需重新构建镜像并替换容器才会生效。
+
 ## 简介
 
 AIPP Sync Server 是面向 AIPP 桌面端数据的**业务级同步服务**（FastAPI MVP）。
@@ -133,7 +137,7 @@ docker compose down
 cd sync-server
 uv venv --python 3.12
 .\.venv\Scripts\Activate.ps1
-uv pip install -e ".[dev]"
+uv pip install -c requirements.txt -e ".[dev]"
 
 $env:AIPP_SYNC_BOOTSTRAP_TOKEN = "dev-token"
 alembic upgrade head
@@ -153,7 +157,7 @@ uv venv --python 3.12
 cd sync-server
 uv venv --python 3.12
 source .venv/bin/activate
-uv pip install -e ".[dev]"
+uv pip install -c requirements.txt -e ".[dev]"
 
 export AIPP_SYNC_BOOTSTRAP_TOKEN=dev-token
 alembic upgrade head

@@ -884,3 +884,7 @@ fn collect_list_items(events: &[Event], start: usize) -> Result<(Vec<Vec<Run>>, 
     }
     Ok((items, j))
 }
+
+#[cfg(test)]
+#[path = "export_api_tests.rs"]
+mod tests;

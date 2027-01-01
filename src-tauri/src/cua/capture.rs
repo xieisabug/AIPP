@@ -85,7 +85,7 @@ impl Capture {
             &mut module,
         ) == 0
         {
-            return Err(windows_core::Error::from_win32());
+            return Err(windows_core::Error::from_thread());
         }
         let item: GraphicsCaptureItem = if source.window.is_some() {
             factory.CreateForWindow(source.hwnd())?
@@ -105,7 +105,7 @@ impl Capture {
             None,
             Some(&mut context),
         )?;
-        let device = device.ok_or_else(windows_core::Error::from_win32)?;
+        let device = device.ok_or_else(windows_core::Error::from_thread)?;
         let dxgi: IDXGIDevice = device.cast()?;
         let surface: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -122,7 +122,7 @@ impl Capture {
             pool,
             session,
             device,
-            context: context.ok_or_else(windows_core::Error::from_win32)?,
+            context: context.ok_or_else(windows_core::Error::from_thread)?,
             staging: None,
             staging_size: (0, 0),
         })
@@ -139,7 +139,7 @@ impl Capture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         texture.GetDesc(&mut desc);
         if desc.Width == 0 || desc.Height == 0 {
-            return Err(windows_core::Error::from_win32());
+            return Err(windows_core::Error::from_thread());
         }
         if self.staging.is_none() || self.staging_size != (desc.Width, desc.Height) {
             self.staging = None;
@@ -151,13 +151,13 @@ impl Capture {
             self.device.CreateTexture2D(&staging_desc, None, Some(&mut self.staging))?;
             self.staging_size = (desc.Width, desc.Height);
         }
-        let memory = self.staging.as_ref().ok_or_else(windows_core::Error::from_win32)?;
+        let memory = self.staging.as_ref().ok_or_else(windows_core::Error::from_thread)?;
         self.context.CopyResource(memory, &texture);
         let mut data = D3D11_MAPPED_SUBRESOURCE::default();
         self.context.Map(memory, 0, D3D11_MAP_READ, 0, Some(&mut data))?;
         if data.pData.is_null() || data.RowPitch < desc.Width * 4 {
             self.context.Unmap(memory, 0);
-            return Err(windows_core::Error::from_win32());
+            return Err(windows_core::Error::from_thread());
         }
 
         // Adapt gracefully when WGC texture size differs from DWM extended frame bounds

@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::preview_runtime::{start_server, Framework, Servers};
+use super::preview_runtime::{start_server, Servers};
 use super::shared_components::{SharedPreviewUtils, TemplateCache};
 
 static SERVERS: LazyLock<Servers> = LazyLock::new(Servers::default);
@@ -39,7 +39,7 @@ impl VueArtifactRunner {
         let session = tokio::task::spawn_blocking(move || {
             SERVERS.launch(&server_id, 3010..4000, |port| {
                 let (project, install) = self.setup_artifact_project(&server_id, &component_code, &component_name)?;
-                start_server(&self.shared_utils, Framework::Vue, &project, port, install)
+                start_server(&self.shared_utils, &project, port, install)
             })
         }).await.map_err(|e| e.to_string())??;
         session.wait(Duration::from_secs(6)).await?;
@@ -82,13 +82,13 @@ impl VueArtifactRunner {
 
         if let Ok(Some(cache)) = cached_info {
             // 检查文件是否需要更新
-            if cache.files_hash == current_files_hash && artifact_dir.exists() {
+            if cache.matches_copy(&artifact_dir, &current_files_hash) {
                 need_copy_files = false;
                 println!("✅ [VueRunner] 模板文件无变化，跳过复制");
             }
 
             // 检查依赖是否需要更新
-            if cache.deps_hash == current_deps_hash && artifact_dir.join("node_modules").exists() {
+            if !need_copy_files && cache.dependencies_ready(&artifact_dir, &current_deps_hash) {
                 need_install_deps = false;
                 println!("✅ [VueRunner] 依赖文件无变化，跳过安装");
             }
@@ -97,7 +97,7 @@ impl VueArtifactRunner {
         // 如果需要复制文件
         if need_copy_files {
             println!("📂 [VueRunner] 开始复制模板文件...");
-            self.shared_utils.copy_template(&template_source, &artifact_dir)?;
+            self.shared_utils.copy_template(&template_source, &artifact_dir, &current_files_hash)?;
             println!("✅ [VueRunner] 模板文件复制完成");
         }
 

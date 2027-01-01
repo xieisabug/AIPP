@@ -1,33 +1,7 @@
-# vue-project
+# AIPP Vue 预览模板
 
-This template should help get you started developing with Vue 3 in Vite.
+AIPP 将用户代码写入 `src/UserComponent.vue`。使用 Vue 单文件组件，推荐 `<script setup lang="ts">`。已注册 Pinia 和 Element Plus。 使用 Tailwind CSS 4，`@/` 指向 `src/`。
 
-## Recommended IDE Setup
+在模板副本中运行 `bun install --frozen-lockfile` 和 `bun run dev`。预览只监听本机，桌面端按实例指定端口。AIPP 启动前会把 `artifacts/runtime/aipp-console.js` 复制到副本的 `public/` 下，用于收集预览错误。
 
-[VSCode](https://code.visualstudio.com/) + [Volar](https://marketplace.visualstudio.com/items?itemName=Vue.volar) (and disable Vetur).
-
-## Type Support for `.vue` Imports in TS
-
-TypeScript cannot handle type information for `.vue` imports by default, so we replace the `tsc` CLI with `vue-tsc` for type checking. In editors, we need [Volar](https://marketplace.visualstudio.com/items?itemName=Vue.volar) to make the TypeScript language service aware of `.vue` types.
-
-## Customize configuration
-
-See [Vite Configuration Reference](https://vite.dev/config/).
-
-## Project Setup
-
-```sh
-bun install
-```
-
-### Compile and Hot-Reload for Development
-
-```sh
-bun dev
-```
-
-### Type-Check, Compile and Minify for Production
-
-```sh
-bun run build
-```
+修改依赖后用 Bun 和 pnpm 分别刷新锁文件。运行 `bun run type-check` 和 `bun run build` 检查默认示例。实际预览通过 Vite 转译用户组件，不要求用户代码先通过类型检查。

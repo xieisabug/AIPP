@@ -186,7 +186,9 @@ pub fn validate_office_bytes(
 
     for i in 0..archive.len() {
         if let Ok(entry) = archive.by_index_raw(i) {
-            let name = entry.name().replace('\\', "/");
+            let name = entry.name().map_err(|e| {
+                OfficePreviewError::new("corrupt_file", format!("OOXML 文件名无效：{e}"))
+            })?.replace('\\', "/");
             if name.eq_ignore_ascii_case("EncryptedPackage")
                 || name.eq_ignore_ascii_case("EncryptionInfo")
             {

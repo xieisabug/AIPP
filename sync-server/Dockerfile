@@ -5,11 +5,11 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-COPY pyproject.toml alembic.ini ./
+COPY pyproject.toml requirements.txt alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir -c requirements.txt . \
     && groupadd --system aipp && useradd --system --gid aipp aipp
 
 # SQLite 数据默认落在 /app/data，挂卷以持久化：

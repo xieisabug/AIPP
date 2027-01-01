@@ -492,46 +492,13 @@ fn update_bun_impl(
         let bun_install_dir = app_data_dir.join("bun");
         let zip_path = bun_install_dir.join("bun.zip");
 
-        match std::fs::File::open(&zip_path) {
-            Ok(zip_file) => {
-                if let Err(e) = zip_extract::extract(zip_file, &bun_install_dir, true) {
-                    emit_error(&format!("解压失败: {}", e));
-                    return;
-                }
-                emit_log("解压成功");
-            }
-            Err(e) => {
-                emit_error(&format!("打开压缩文件失败: {}", e));
-                return;
-            }
-        }
-
-        let bun_executable_name = if cfg!(target_os = "windows") { "bun.exe" } else { "bun" };
-        let candidate_paths = [
-            bun_install_dir.join(&bun_executable_name),
-            bun_install_dir.join(format!("bun-{}-{}", os, arch)).join(&bun_executable_name),
-        ];
-        let bun_executable_path = match candidate_paths.iter().find(|p| p.exists()) {
-            Some(p) => p.to_path_buf(),
-            None => {
-                emit_error("未找到 bun 可执行文件");
-                return;
-            }
-        };
-
-        let bun_bin_dir = bun_install_dir.join("bin");
-        let dest_path = bun_bin_dir.join(&bun_executable_name);
-        if dest_path.exists() {
-            if let Err(e) = std::fs::remove_file(&dest_path) {
-                emit_error(&format!("删除旧文件失败: {}", e));
-                return;
-            }
-        }
-        if let Err(e) = std::fs::rename(bun_executable_path, &dest_path) {
-            emit_error(&format!("移动文件失败: {}", e));
+        let result = std::fs::File::open(&zip_path)
+            .map_err(|e| format!("打开压缩文件失败: {e}"))
+            .and_then(|file| install_bun_archive(file, &bun_install_dir.join("bin")));
+        if let Err(error) = result {
+            emit_error(&format!("解压安装失败: {error}"));
             return;
         }
-
         emit_success("Bun 更新成功");
     });
 
@@ -782,22 +749,53 @@ pub(crate) async fn install_runtime(app: &tauri::AppHandle, tool: RuntimeTool, w
 async fn install_managed_bun(client: reqwest::Client, bin: std::path::PathBuf) -> Result<(), String> {
     let os = match std::env::consts::OS { "macos" => "darwin", other => other };
     let arch = match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "aarch64", other => return Err(format!("Bun 不支持架构 {other}")) };
-    let url = format!("https://registry.npmmirror.com/-/binary/bun/bun-v1.2.18/bun-{os}-{arch}.zip");
+    let url = format!("https://registry.npmmirror.com/-/binary/bun/bun-v1.5.0/bun-{os}-{arch}.zip");
     let bytes = client.get(url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
-        let name = if cfg!(windows) { "bun.exe" } else { "bun" };
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-        let entry = zip.file_names().find(|file| file.rsplit(['/', '\\']).next() == Some(name)).map(str::to_owned)
-            .ok_or_else(|| format!("下载包中缺少 {name}"))?;
-        let mut tmp = tempfile::NamedTempFile::new_in(&bin).map_err(|e| e.to_string())?;
-        std::io::copy(&mut zip.by_name(&entry).map_err(|e| e.to_string())?, &mut tmp).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        { use std::os::unix::fs::PermissionsExt; tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?; }
-        tmp.persist(bin.join(name)).map_err(|e| e.to_string())?;
-        Ok(())
-    }).await.map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || install_bun_archive(std::io::Cursor::new(bytes), &bin))
+        .await.map_err(|e| e.to_string())?
 }
+
+// Only install the executable. Never use an archive-supplied path as a destination.
+fn install_bun_archive(
+    reader: impl std::io::Read + std::io::Seek,
+    bin: &std::path::Path,
+) -> Result<(), String> {
+    let name = if cfg!(windows) { "bun.exe" } else { "bun" };
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    let mut executable = None;
+    for (index, path) in archive.file_names().enumerate() {
+        let path = path.map_err(|e| e.to_string())?;
+        if path.rsplit(['/', '\\']).next() != Some(name) {
+            continue;
+        }
+        if executable.replace(index).is_some() {
+            return Err(format!("下载包中有多个 {name}"));
+        }
+    }
+    let index = executable.ok_or_else(|| format!("下载包中缺少 {name}"))?;
+    let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
+    if !entry.is_file() || entry.enclosed_name().is_none() || entry.size() == 0 {
+        return Err(format!("下载包中的 {name} 无效"));
+    }
+    std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(bin).map_err(|e| e.to_string())?;
+    let written = std::io::copy(&mut entry, &mut tmp).map_err(|e| e.to_string())?;
+    if written != entry.size() {
+        return Err(format!("{name} 解压长度不匹配"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    tmp.persist(bin.join(name)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "env_installer_tests.rs"]
+mod archive_tests;
 
 async fn run_uv_installer(client: &reqwest::Client, proxy: Option<&str>, onboarding: bool) -> Result<(), String> {
     let script = if cfg!(windows) { "install.ps1" } else { "install.sh" };
