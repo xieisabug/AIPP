@@ -95,21 +95,29 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
 
     const useGridLayout = imageAttachments.length > 1;
     // 移动端气泡可能窄于 300px，避免撑破气泡
-    const widthClass = isMobilePlatform ? 'w-full max-w-[300px]' : 'w-[300px]';
-    // 桌面两列各 (300 - 8) / 2 px，行高不依赖原图尺寸。移动端保留图片参与气泡宽度计算。
-    const desktopGrid = useGridLayout && !isMobilePlatform;
-    const gridSizing = desktopGrid ? 'gap-[8px] auto-rows-[146px]' : 'gap-2';
+    const widthClass = isMobilePlatform ? 'w-full max-w-[300px]' : 'w-[300px] max-w-full';
+    // 桌面多图按气泡可用宽度自动流式换行；卡片宽高显式固定且图片绝对定位脱离文档流，
+    // 避免 macOS 14 WebKit 下按原图尺寸或 button aspect-ratio 算高导致错位。
+    // 移动端保留 2 列自适应网格与原图参与气泡宽度计算。
+    const desktopMultiImage = useGridLayout && !isMobilePlatform;
+    const imageListClassName = desktopMultiImage
+        ? 'mt-3 flex min-w-0 flex-wrap gap-2'
+        : useGridLayout
+            ? `mt-3 grid ${widthClass} grid-cols-2 gap-2`
+            : `mt-3 flex ${widthClass} flex-col gap-2`;
+    const generatingTileClassName = desktopMultiImage
+        ? 'relative h-[146px] w-[146px] max-w-full shrink-0 overflow-hidden rounded-xl border border-border bg-muted/40'
+        : 'relative aspect-square w-full overflow-hidden rounded-xl border border-border bg-muted/40';
+    const imageButtonClassName = desktopMultiImage
+        ? 'group relative block h-[146px] w-[146px] max-w-full shrink-0 overflow-hidden rounded-xl border border-border bg-muted/20 text-left transition-colors hover:bg-muted/30'
+        : useGridLayout
+            ? 'group relative aspect-square w-full overflow-hidden rounded-xl border border-border bg-muted/20 text-left transition-colors hover:bg-muted/30'
+            : 'group relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-border bg-muted/20 text-left transition-colors hover:bg-muted/30';
 
     return (
-        <div className="flex flex-col gap-2">
+        <div>
             {imageAttachments.length > 0 && (
-                <div
-                    className={
-                        useGridLayout
-                            ? `mt-3 grid ${widthClass} grid-cols-2 ${gridSizing}`
-                            : `mt-3 flex ${widthClass} flex-col gap-2`
-                    }
-                >
+                <div className={imageListClassName}>
                     {imageAttachments.map((attachment, index) => {
                         const imageSrc = attachment.attachment_content || attachment.attachment_url;
                         if (!imageSrc) {
@@ -121,7 +129,7 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                             return (
                                 <div
                                     key={attachment.id ?? `image-generating-${index}`}
-                                    className="relative aspect-square w-full overflow-hidden rounded-xl border border-border bg-muted/40"
+                                    className={generatingTileClassName}
                                     role="status"
                                     aria-label="正在生成图片"
                                 >
@@ -134,17 +142,13 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                             <button
                                 key={attachment.id ?? attachment.attachment_url ?? `image-${index}`}
                                 type="button"
-                                className={
-                                    useGridLayout
-                                        ? "group relative aspect-square w-full overflow-hidden rounded-xl border border-border bg-muted/20 text-left transition-colors hover:bg-muted/30"
-                                        : "group relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-border bg-muted/20 text-left transition-colors hover:bg-muted/30"
-                                }
+                                className={imageButtonClassName}
                                 onClick={() => void handleOpenImage(attachment)}
                                 title="点击使用系统默认程序打开图片"
                                 aria-label="点击使用系统默认程序打开图片"
                             >
                                 <img
-                                    className={`block h-full w-full object-contain ${desktopGrid ? 'absolute inset-0' : ''}`}
+                                    className={`block h-full w-full object-contain ${desktopMultiImage ? 'absolute inset-0' : ''}`}
                                     src={imageSrc}
                                     alt={attachment.attachment_url || 'Message attachment'}
                                     decoding="async"
@@ -161,7 +165,7 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                 </div>
             )}
             {fileAttachments.length > 0 && (
-                <div className="mt-2 flex min-w-0 flex-wrap items-stretch gap-2">
+                <div className={`${imageAttachments.length > 0 ? 'mt-4' : 'mt-2'} flex min-w-0 flex-wrap items-stretch gap-2`}>
                     {fileAttachments.map((file, index) => (
                         <FileAttachmentCard key={file.id ?? index}
                             attachment_id={file.id} attachment_url={file.attachment_url}

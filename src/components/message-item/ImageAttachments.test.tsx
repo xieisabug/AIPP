@@ -148,23 +148,36 @@ describe('ImageAttachments', () => {
         expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
-    it('should keep three images in fixed desktop rows without sizing the rows from image contents', () => {
-        const attachments = [1, 2, 3].map(id => ({
-            id, attachment_type: 'Image', attachment_url: `shot-${id}.png`,
-        }));
+    it('should flow multiple desktop images horizontally with fixed tiles independent of image dimensions', () => {
+        const attachments = [
+            ...[1, 2, 3].map(id => ({
+                id, attachment_type: 'Image', attachment_url: `shot-${id}.png`,
+            })),
+            {
+                id: 4,
+                attachment_type: 'Image',
+                attachment_url: 'aipp://image-generation/pending/task-4',
+                attachment_content: 'data:image/svg+xml;base64,placeholder',
+            },
+        ];
         render(<ImageAttachments attachments={attachments} />);
 
         const buttons = screen.getAllByRole('button', { name: '点击使用系统默认程序打开图片' });
-        const grid = buttons[0].parentElement!;
-        expect(grid).toHaveClass('grid-cols-2', 'auto-rows-[146px]', 'gap-[8px]');
-        expect([...grid.children]).toEqual(buttons);
+        const pendingCard = screen.getByRole('status', { name: '正在生成图片' });
+        const gallery = buttons[0].parentElement!;
+        expect(gallery).toHaveClass('flex', 'min-w-0', 'flex-wrap', 'gap-2');
+        expect(gallery).not.toHaveClass('grid-cols-2', 'w-[300px]');
+        expect([...gallery.children]).toEqual([...buttons, pendingCard]);
         expect(buttons).toHaveLength(3);
         buttons.forEach((button, index) => {
-            expect(button).toHaveClass('relative', 'aspect-square');
+            expect(button).toHaveClass('relative', 'block', 'h-[146px]', 'w-[146px]', 'shrink-0');
+            expect(button).not.toHaveClass('aspect-square');
             const image = screen.getByAltText(attachments[index].attachment_url);
             expect(button).toContainElement(image);
             expect(image).toHaveClass('absolute', 'inset-0', 'object-contain');
         });
+        expect(pendingCard).toHaveClass('relative', 'h-[146px]', 'w-[146px]', 'shrink-0');
+        expect(pendingCard).not.toHaveClass('aspect-square');
     });
 
     it('should let grid rows shrink when a mobile bubble is narrower than 300px', () => {
@@ -175,7 +188,8 @@ describe('ImageAttachments', () => {
         render(<ImageAttachments attachments={attachments} />);
         const grid = screen.getAllByRole('button')[0].parentElement!;
         expect(grid).toHaveClass('w-full', 'max-w-[300px]', 'grid-cols-2');
-        expect(grid).not.toHaveClass('auto-rows-[146px]');
+        expect(grid).not.toHaveClass('flex-wrap');
+        expect(screen.getAllByRole('button')[0]).toHaveClass('aspect-square', 'w-full');
         expect(screen.getAllByRole('img')[0]).not.toHaveClass('absolute');
     });
 });
