@@ -156,15 +156,24 @@ it("checks the same draft again after closing and reopening from chat", async ()
     const view = render(<PlanReview autoReview task={task} onEdit={() => {}} />);
     fireEvent.click(await screen.findByText("取消"));
     view.rerender(<PlanReview autoReview={false} task={task} onEdit={() => {}} />);
-    view.rerender(<PlanReview autoReview task={task} onEdit={() => {}} />);
+    const expired = { ...task, operations: { ...task.operations!, expires: new Date(2001, 0, 1, 12).getTime() / 1000 } };
+    view.rerender(<PlanReview autoReview task={expired} onEdit={() => {}} />);
     expect(await screen.findByText("授权并启用")).toBeEnabled();
     expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "review_schedule_plan")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: /计划详情与授权有效期/ }));
-    fireEvent.click(screen.getByRole("button", { name: "指定时间" }));
-    fireEvent.change(screen.getByLabelText("授权到期时间"), {target:{value:"2001-01-01T12:00"}});
+    expect(screen.getByRole("button", { name: "到期日期" })).toHaveTextContent("2001年1月1日");
+    expect(screen.getByRole("button", { name: "到期时刻" })).toHaveTextContent("12:00");
     fireEvent.click(screen.getByText("授权并启用"));
     expect(await screen.findByRole("alert")).toHaveTextContent("请选择将来的到期时间");
     expect(invoke).not.toHaveBeenCalledWith("confirm_schedule_plan", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(screen.getByRole("button", { name: "长期有效" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "到期日期" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "指定时间" }));
+    expect(screen.getByRole("button", { name: "到期日期" })).not.toHaveTextContent("2001年1月1日");
+    fireEvent.click(screen.getByRole("button", { name: "长期有效" }));
+    fireEvent.click(screen.getByText("授权并启用"));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("confirm_schedule_plan", expect.objectContaining({ expires: null })));
 });
 
 it("preserves the proposed destination and exact cutoff when editing an existing draft", async () => {

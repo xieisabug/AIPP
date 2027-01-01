@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { GrantExpiryPicker } from "@/components/permission/GrantExpiryPicker";
 import { CommandFields } from "./AutomationEditor";
 import { emptyCommand, parseCommand, type CommandSpec } from "./automation";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
@@ -38,6 +39,9 @@ export function CommandRules({ scope, initial }: { scope: Scope; initial?: Comma
         setBusy(true);
         setError("");
         try {
+            if (expiry && !(Date.parse(expiry) > Date.now())) {
+                throw new Error("请选择将来的到期时间，或清空后长期有效。");
+            }
             const result = await invoke<Preview>("save_operation_command", {
                 rule: { scope, name, spec, expires: expiry ? Math.floor(Date.parse(expiry) / 1000) : null },
                 token: preview?.token,
@@ -80,7 +84,7 @@ export function CommandRules({ scope, initial }: { scope: Scope; initial?: Comma
                             {preview.proof.program.sha256 && <p>程序 SHA-256　{preview.proof.program.sha256}</p>}
                             {preview.proof.entry && <p>{preview.proof.entry.path}　SHA-256　{preview.proof.entry.sha256}</p>}
                             <p>
-                                {expiry ? expiry + " 到期" : "长期有效"}
+                                {expiry ? expiry.replace("T", " ") + " 到期" : "长期有效"}
                                 。命令使用本机账户权限，文件校验不限制网络和文件访问。
                             </p>
                         </div>
@@ -93,14 +97,10 @@ export function CommandRules({ scope, initial }: { scope: Scope; initial?: Comma
                                 onChange={(e) => setName(e.target.value)}
                             />
                             <CommandFields value={spec} onChange={setSpec} />
-                            <label className="block text-xs">
-                                到期时间（留空长期有效）
-                                <Input
-                                    type="datetime-local"
-                                    value={expiry}
-                                    onChange={(e) => setExpiry(e.target.value)}
-                                />
-                            </label>
+                            <fieldset className="min-w-0 text-xs">
+                                <legend className="mb-1">到期时间（留空长期有效）</legend>
+                                <GrantExpiryPicker value={expiry} onChange={setExpiry} />
+                            </fieldset>
                         </>
                     )}
                     <div className="flex gap-2">

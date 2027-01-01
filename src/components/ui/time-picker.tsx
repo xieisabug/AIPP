@@ -88,6 +88,8 @@ export interface TimePickerProps {
     onChange: (value: string) => void;
     placeholder?: string;
     className?: string;
+    contentClassName?: string;
+    modal?: boolean;
     "aria-label"?: string;
     disabled?: boolean;
     /** 分钟列的步长；当前值不在步长上时也会列出，避免显示不出来。 */
@@ -100,6 +102,8 @@ function TimePicker({
     onChange,
     placeholder = "--:--",
     className,
+    contentClassName,
+    modal,
     "aria-label": ariaLabel,
     disabled,
     minuteStep = 1,
@@ -115,7 +119,7 @@ function TimePicker({
     }, [minuteStep, parsed?.minute]);
 
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={setOpen} modal={modal}>
             <PopoverTrigger asChild>
                 <Button
                     type="button"
@@ -132,7 +136,7 @@ function TimePicker({
                     <span className="truncate">{parsed ? formatTimeValue(parsed.hour, parsed.minute) : placeholder}</span>
                 </Button>
             </PopoverTrigger>
-            <PopoverContent className="flex w-auto divide-x divide-border p-0" align="start">
+            <PopoverContent className={cn("flex w-auto divide-x divide-border p-0", contentClassName)} align="start">
                 <TimeColumn
                     label="小时"
                     values={HOURS}

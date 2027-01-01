@@ -29,6 +29,8 @@ export interface DatePickerProps {
     onChange: (value: string) => void;
     placeholder?: string;
     className?: string;
+    contentClassName?: string;
+    modal?: boolean;
     "aria-label"?: string;
     disabled?: boolean;
     /** 不可选的日期，例如 `{ before: new Date() }`。 */
@@ -45,6 +47,8 @@ function DatePicker({
     onChange,
     placeholder = "选择日期",
     className,
+    contentClassName,
+    modal,
     "aria-label": ariaLabel,
     disabled,
     disabledDates,
@@ -55,7 +59,7 @@ function DatePicker({
     const selected = parseDateValue(value);
 
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={setOpen} modal={modal}>
             <PopoverTrigger asChild>
                 <Button
                     type="button"
@@ -72,7 +76,7 @@ function DatePicker({
                     <span className="truncate">{selected ? format(selected, displayFormat, { locale: zhCN }) : placeholder}</span>
                 </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-auto p-0" align="start">
+            <PopoverContent className={cn("w-auto p-0", contentClassName)} align="start">
                 <Calendar
                     mode="single"
                     locale={zhCN}
@@ -81,9 +85,9 @@ function DatePicker({
                     disabled={disabledDates}
                     onSelect={(date) => {
                         // 再次点击已选日期会被 DayPicker 视为取消选择；这里保持原值，清空走「清除」按钮。
-                        if (!date) return;
-                        onChange(formatDateValue(date));
-                        setOpen(false);
+                        if (date) onChange(formatDateValue(date));
+                        // 模态日历即使点选原日期，也要释放焦点，方便接着选择时刻。
+                        if (date || modal) setOpen(false);
                     }}
                 />
                 {clearable && selected && (

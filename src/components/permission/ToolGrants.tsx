@@ -2,6 +2,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { OptionSelect } from "@/components/ui/OptionSelect";
 import {CommandRules} from "../schedule/CommandRules";
 import { ShellGrants } from "./ShellGrants";
+import { GrantExpiryPicker } from "./GrantExpiryPicker";
 import {useIsMobilePlatform} from "@/hooks/use-platform";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -88,6 +89,9 @@ export function ToolGrantsButton(scope: Scope) {
     </>;
 }
 
+// 下拉列表通过 Portal 挂在弹窗外，层级需高于授权弹窗的定位层（200）。
+const grantSelectProps = { className: "px-2", contentClassName: "z-[201]" };
+
 type Condition = { name: string; type: string; value: string };
 function matchingValues(rows: Condition[]) {
     const values = new Map<string, string | number | boolean>();
@@ -112,12 +116,12 @@ function ParameterLimits({ fields, rows, update }: { fields: string[]; rows: Con
         <datalist id={id}>{fields.map(name => <option key={name} value={name} />)}</datalist>
         {rows.map((row, i) => <div key={i} className="mb-2 grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1.3fr)_auto]">
             <Input aria-label="参数名" placeholder="参数名" list={id} value={row.name} onChange={e => patch(i, { name: e.target.value })} />
-            <OptionSelect className="px-2" aria-label="参数类型" value={row.type}
+            <OptionSelect {...grantSelectProps} aria-label="参数类型" value={row.type}
                 onValueChange={value => patch(i, { type: value, value: value === "boolean" ? "true" : "" })}
                 options={[{ value: "string", label: "文本" }, { value: "number", label: "数字" }, { value: "boolean", label: "布尔值" }]}
             />
             <div className="col-span-full row-start-2 min-w-0 sm:col-auto sm:row-auto">
-                {row.type === "boolean" ? <OptionSelect className="px-2" aria-label="参数值" value={row.value} onValueChange={value => patch(i, { value })}
+                {row.type === "boolean" ? <OptionSelect {...grantSelectProps} aria-label="参数值" value={row.value} onValueChange={value => patch(i, { value })}
                       options={[{ value: "true", label: "是" }, { value: "false", label: "否" }]}
                   /> : <Input aria-label="参数值" placeholder="精确值" type={row.type === "number" ? "number" : "text"}
                     value={row.value} onChange={e => patch(i, { value: e.target.value })} />}
@@ -263,11 +267,11 @@ function GrantDialog({ scope, initial, close, pending }: {
                 </>}
                 {data && mode !== "manage" && <>
                     <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label>助手<OptionSelect aria-label="助手" className="px-2" value={assistant ?? ""} disabled={!!assistantId || !!taskId || !!edit}
+                        <label>助手<OptionSelect {...grantSelectProps} aria-label="助手" value={assistant ?? ""} disabled={!!assistantId || !!taskId || !!edit}
                             onValueChange={value => { setAssistant(value ? Number(value) : undefined); setChosen([]); setConditions([]); }}
                             options={[{ value: "", label: "选择助手" }, ...data.assistants.map(a => ({ value: a.id, label: a.name }))]}
                         /></label>
-                        <label>应用连接<OptionSelect aria-label="应用连接" className="px-2" value={server ?? ""} disabled={!!serverId || !!edit}
+                        <label>应用连接<OptionSelect {...grantSelectProps} aria-label="应用连接" value={server ?? ""} disabled={!!serverId || !!edit}
                             onValueChange={value => { setServer(value ? Number(value) : undefined); setChosen([]); setConditions([]); }}
                             options={[{ value: "", label: "选择连接" }, ...data.servers.filter(s => s.tools.length || s.id === server).map(s => ({ value: s.id, label: s.name }))]}
                         /></label>
@@ -290,10 +294,11 @@ function GrantDialog({ scope, initial, close, pending }: {
                             </label>;
                         })}
                     </div>}
-                    <label className="block">到期时间
-                        <Input type="datetime-local" value={expires} onChange={e => setExpires(e.target.value)} />
-                        <span className="text-xs text-muted-foreground">{edit?.conversation_id ? "最晚在退出应用后失效" : "留空则长期有效"}</span>
-                    </label>
+                    <fieldset className="min-w-0">
+                        <legend className="mb-1">到期时间</legend>
+                        <GrantExpiryPicker value={expires} onChange={setExpires} />
+                        <p className="mt-1 text-xs text-muted-foreground">{edit?.conversation_id ? "最晚在退出应用后失效" : "留空则长期有效"}</p>
+                    </fieldset>
                     {selected.length === 1 && <ParameterLimits rows={conditions} fields={selected[0].fields} update={setConditions} />}
                     {conditions.length > 0 && mode === "batch" && <p className="text-xs text-muted-foreground">设置条件后只授权这一个工具，移除全部条件可继续多选。</p>}
                     <p className="text-xs text-muted-foreground">后续调用所选工具时将自动允许，包括上传、写入或计费操作。新增工具仍需审核。</p>

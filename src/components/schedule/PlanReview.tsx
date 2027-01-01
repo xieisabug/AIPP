@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, ChevronDown, FolderOpen, MoreHorizontal, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { GrantExpiryPicker } from "@/components/permission/GrantExpiryPicker";
 import {
     Dialog,
     DialogTitle,
@@ -285,7 +286,6 @@ export function PlanReview({
     const [error, setError] = useState("");
     const [result, setResult] = useState<Review>();
     const [expiry, setExpiry] = useState("");
-    const [customExpiry, setCustomExpiry] = useState(false);
     const [diffOpen, setDiffOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [change, setChange] = useState<"revoke" | "discard">();
@@ -302,13 +302,7 @@ export function PlanReview({
     }, [autoReview, onReviewed]);
 
     async function inspect() {
-        if (row.expires) {
-            setExpiry(formatLocalDateTime(row.expires * 1000));
-            setCustomExpiry(true);
-        } else {
-            setExpiry("");
-            setCustomExpiry(false);
-        }
+        setExpiry(row.expires ? formatLocalDateTime(row.expires * 1000) : "");
         setDiffOpen(false);
         setDetailsOpen(false);
         setOpen(true);
@@ -578,26 +572,24 @@ export function PlanReview({
                                                                 <button
                                                                     type="button"
                                                                     className={`rounded px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
-                                                                        !customExpiry
+                                                                        !expiry
                                                                             ? "bg-primary text-primary-foreground"
                                                                             : "text-muted-foreground hover:text-foreground"
                                                                     }`}
-                                                                    onClick={() => {
-                                                                        setCustomExpiry(false);
-                                                                        setExpiry("");
-                                                                    }}
+                                                                    aria-pressed={!expiry}
+                                                                    onClick={() => setExpiry("")}
                                                                 >
                                                                     长期有效
                                                                 </button>
                                                                 <button
                                                                     type="button"
                                                                     className={`rounded px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
-                                                                        customExpiry
+                                                                        expiry
                                                                             ? "bg-primary text-primary-foreground"
                                                                             : "text-muted-foreground hover:text-foreground"
                                                                     }`}
+                                                                    aria-pressed={!!expiry}
                                                                     onClick={() => {
-                                                                        setCustomExpiry(true);
                                                                         if (!expiry) {
                                                                             setExpiry(
                                                                                 formatLocalDateTime(
@@ -610,14 +602,8 @@ export function PlanReview({
                                                                     指定时间
                                                                 </button>
                                                             </div>
-                                                            {customExpiry && (
-                                                                <input
-                                                                    className="h-7 rounded-md border border-border bg-background px-2 font-mono text-[11.5px]"
-                                                                    type="datetime-local"
-                                                                    aria-label="授权到期时间"
-                                                                    value={expiry}
-                                                                    onChange={(e) => setExpiry(e.target.value)}
-                                                                />
+                                                            {expiry && (
+                                                                <GrantExpiryPicker value={expiry} onChange={setExpiry} />
                                                             )}
                                                         </div>
                                                     </div>

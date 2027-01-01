@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
@@ -79,6 +79,63 @@ describe("ToolGrants", () => {
         } else {
             expect(await screen.findByText("uv run report.py")).toBeVisible();
             expect(screen.getByText(/已放行 3 次/)).toBeVisible();
+        }
+    });
+    it("should show the connection list above the task grant dialog and load the selected tools", async () => {
+        const user = userEvent.setup();
+        mockInvokeHandler("tool_grant_catalog", () => ({
+            ...catalog,
+            servers: [...catalog.servers, {
+                id: 4, name: "搜索", tools: [{ name: "search", fingerprint: "search", fields: [] }],
+            }],
+        }));
+        render(<ToolGrantsButton taskId={42} />);
+        await user.click(screen.getByText("操作授权"));
+        await user.click(await screen.findByText("新增授权"));
+        const connection = screen.getByRole("combobox", { name: "应用连接" });
+        await user.click(connection);
+        expect(document.querySelector('[data-slot="dialog-positioner"]')).toHaveClass("z-[200]");
+        expect(await screen.findByRole("listbox")).toHaveClass("z-[201]");
+        await user.click(screen.getByRole("option", { name: "搜索" }));
+        expect(connection).toHaveTextContent("搜索");
+        expect(await screen.findByRole("checkbox", { name: "search" })).toBeEnabled();
+    });
+    it("should save the selected local date and minute above the task grant dialog", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(new Date(2030, 4, 12, 9));
+            render(<ToolGrantsButton taskId={42} />);
+            fireEvent.click(screen.getByText("操作授权"));
+            fireEvent.click(await screen.findByText("新增授权"));
+            fireEvent.click(screen.getByText("generate_speech"));
+            const time = screen.getByRole("button", { name: "到期时刻" });
+            expect(time).toBeDisabled();
+            fireEvent.click(screen.getByRole("button", { name: "到期日期" }));
+            const days = screen.getByRole("grid");
+            expect(days.closest('[data-slot="popover-content"]')).toHaveClass("z-[201]");
+            expect(within(days).getByText("11")).toBeDisabled();
+            fireEvent.click(within(days).getByText("15"));
+            expect(time).toHaveTextContent("23:59");
+            fireEvent.click(screen.getByRole("button", { name: "到期日期" }));
+            fireEvent.click(within(screen.getByRole("grid")).getByText("15"));
+            expect(screen.queryByRole("grid")).toBeNull();
+            expect(time).toHaveTextContent("23:59");
+            fireEvent.click(time);
+            const hours = screen.getByRole("listbox", { name: "小时" });
+            expect(hours.closest('[data-slot="popover-content"]')).toHaveClass("z-[201]");
+            // happy-dom 不做布局，模拟一列可向下滚动的选项，检查外层弹窗没有吞掉滚轮。
+            hours.style.overflowY = "auto";
+            Object.defineProperties(hours, { clientHeight: { value: 224 }, scrollHeight: { value: 720 } });
+            expect(fireEvent.wheel(hours, { deltaY: 60, cancelable: true })).toBe(true);
+            fireEvent.click(within(hours).getByText("08"));
+            fireEvent.click(within(screen.getByRole("listbox", { name: "分钟" })).getByText("07"));
+            fireEvent.click(screen.getByText("保存授权"));
+            expect(invoke).toHaveBeenCalledWith("save_tool_grants", { change: expect.objectContaining({
+                task_id: 42, expires: new Date(2030, 4, 15, 8, 7).getTime() / 1000,
+            }) });
+            await screen.findByText("新增授权");
+        } finally {
+            vi.useRealTimers();
         }
     });
     it("should save exact parameters in task scope and reject unnamed parameters", async () => {
