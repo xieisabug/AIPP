@@ -29,6 +29,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 pub(super) struct AgentRun<'a> {
     pub app_handle: &'a tauri::AppHandle,
     pub task: &'a ScheduledTask,
+    pub has_fixed_operations: bool,
     pub run_id: &'a str,
     pub scheduled_for: DateTime<Utc>,
     pub cancel_token: CancellationToken,
@@ -119,6 +120,7 @@ pub(super) async fn execute(run: AgentRun<'_>, mut system_prompt: String, task_p
         conversation_id,
         agent_run::ActiveRun {
             task: run.task.clone(),
+            has_fixed_operations: run.has_fixed_operations,
             assistant_name: run.assistant_name.to_string(),
             run_id: run.run_id.to_string(),
             cancel: run.cancel_token.clone(),

@@ -23,6 +23,7 @@ use crate::scheduler::gate::{self, Admission, GateContext};
 
 pub(crate) struct ActiveRun {
     pub task: ScheduledTask,
+    pub has_fixed_operations: bool,
     pub assistant_name: String,
     pub run_id: String,
     pub cancel: CancellationToken,
@@ -44,6 +45,10 @@ impl Drop for ActiveRunGuard {
 pub(crate) fn register(conversation_id: i64, run: ActiveRun) -> ActiveRunGuard {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(conversation_id, Arc::new(run));
     ActiveRunGuard { conversation_id }
+}
+
+pub(crate) fn has_fixed_operations(conversation_id: i64) -> bool {
+    active(conversation_id).is_some_and(|run| !run.cancel.is_cancelled() && run.has_fixed_operations)
 }
 
 pub(crate) fn active_task(conversation_id: i64) -> Option<ScheduledTask> {

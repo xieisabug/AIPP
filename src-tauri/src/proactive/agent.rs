@@ -350,6 +350,7 @@ async fn execute_llm_loop_with_selection(
     let cancel_token = CancellationToken::new();
     let run_label = format!("proactive-{session}");
     let ctx = UnattendedLoopContext {
+        result_reader: crate::mcp::tool_result::enabled(&mcp_info),
         app_handle: app,
         client: &client,
         model_name: &model_name,

@@ -172,7 +172,10 @@ pub(crate) fn is_review_exempt_in_scope(
             // 转调用不按包装工具放行；正常调用记录已投影为真实目标。
             _ => false,
         },
-        Some("aipp:operation") => tool_name == "get_bash_output",
+        // 只免审当前会话的虚拟结果地址，读取时再次按会话和消息类型核对。
+        Some("aipp:operation") => tool_name == "get_bash_output"
+            || (tool_name == "read_file"
+                && args["file_path"].as_str().and_then(crate::mcp::tool_result::output_id).is_some()),
         // 只读查看与可随时恢复的撤下；截图会启动本机预览服务，仍需审核。
         Some("aipp:artifact") => matches!(
             tool_name,

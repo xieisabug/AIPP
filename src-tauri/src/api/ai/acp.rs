@@ -33,7 +33,7 @@ use crate::db::mcp_db::{MCPDatabase, MCPToolCall};
 use crate::errors::AppError;
 use crate::mcp::builtin_mcp::operation::{
     bash_ops::BashOperations,
-    file_ops::FileOperations,
+    file_ops::{FileOperations, ReadTarget},
     permission::PermissionManager,
     state::OperationState,
     types::{
@@ -274,7 +274,8 @@ pub fn build_selected_mcp_tools_with_catalog(
     if kind == crate::db::message_preview::SCHEDULED_RUN_KIND {
         // 与普通模型的定时任务同一份工具（不使用动态加载）；工具调用经桥接走定时任务准入。
         let butler_mode = conversation_id.is_some_and(|id| crate::scheduler::is_butler_mode_run(app_handle, id));
-        crate::mcp::butler_tools::prepare_scheduled_run_tools(app_handle, &mut servers, butler_mode)
+        let has_fixed_operations = conversation_id.is_some_and(crate::scheduler::agent_run::has_fixed_operations);
+        crate::mcp::butler_tools::prepare_scheduled_run_tools(app_handle, &mut servers, butler_mode, has_fixed_operations)
             .map_err(|e| e.to_string())?;
         let mut fallback = false;
         if let Some(driver) = driver {
@@ -4580,8 +4581,9 @@ impl AcpTauriClient {
 
         let request = ReadFileRequest {
             file_path: args.path.to_string_lossy().to_string(),
-            offset: args.line.map(|l| l as usize),
+            offset: args.line.map(i64::from),
             limit: args.limit.map(|l| l as usize),
+            ..Default::default()
         };
 
         match FileOperations::read_file(
@@ -4589,6 +4591,7 @@ impl AcpTauriClient {
             &self.permission_manager,
             request,
             self.get_conversation_id(),
+            ReadTarget::Acp,
         )
         .await
         {

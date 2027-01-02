@@ -17,6 +17,7 @@ use crate::api::ai_api::{scoped_tool_config, resolve_tool_name, ToolNameMapping}
 use crate::db::conversation_db::{ConversationDatabase, MessageAttachment, Repository as ConversationRepository};
 use crate::db::mcp_db::{MCPDatabase, MCPToolCall};
 use crate::mcp::assistant_access::Restrictions;
+use crate::mcp::tool_result::{context_overflow, ResultWindow};
 use crate::mcp::MCPInfoForAssistant;
 use crate::scheduler::gate::Admission;
 
@@ -73,6 +74,7 @@ pub(crate) trait UnattendedLoopObserver: Send + Sync {
 }
 
 pub(crate) struct UnattendedLoopContext<'a> {
+    pub(crate) result_reader: bool,
     pub(crate) app_handle: &'a tauri::AppHandle,
     pub(crate) client: &'a crate::api::genai_client::Client,
     pub(crate) model_name: &'a str,
@@ -431,14 +433,50 @@ impl UnattendedLoopContext<'_> {
     }
 }
 
+enum ResultStorage {
+    Saved(i64),
+    MessageFailed,
+    ImagesFailed(i64),
+}
+
+/// 工具执行和保存记录是两件事。保留配对结果，让模型根据实际执行状态继续。
+fn prepare_tool_feedback(
+    message: &mut String,
+    storage: ResultStorage,
+    success: bool,
+    results: Option<&mut ResultWindow>,
+) -> Option<String> {
+    let (saved_id, failure) = match storage {
+        ResultStorage::Saved(id) => (Some(id), None),
+        ResultStorage::MessageFailed => (None, Some("工具结果未能保存到会话")),
+        ResultStorage::ImagesFailed(id) => (Some(id), Some("文字结果已保存，图片附件保存失败")),
+    };
+    if let Some(window) = results {
+        window.prepare_output(message, saved_id);
+    }
+    let failure = failure?;
+    let status = if success { "工具执行成功" } else { "工具调用未成功" };
+    let notice = format!("{status}。{failure}。请根据本轮返回继续处理，必要时换用其他方法。不要因保存失败重复执行有副作用的操作。");
+    if let Some((_, body)) = message.split_once("\nResult:\n") {
+        message.insert_str(message.len() - body.len(), &format!("[{notice}]\n"));
+    }
+    Some(notice)
+}
+
+fn permanent_request_error(status: Option<u16>) -> bool {
+    matches!(status, Some(400 | 401 | 403 | 404 | 405 | 413 | 415 | 422))
+}
+
 async fn exec_chat_with_retry(
     ctx: &UnattendedLoopContext<'_>,
-    messages: &[(String, String, Vec<MessageAttachment>)],
+    messages: &mut [(String, String, Vec<MessageAttachment>)],
+    results: &mut ResultWindow,
     round: usize,
     deadline: Instant,
     mode: ReplyMode,
 ) -> Result<ChatResponse, AgenticLoopStatus> {
     let mut attempt = 0usize;
+    let mut reduced = false;
     loop {
         if let Some(reason) = ctx.quota_notice(None).map_err(AgenticLoopStatus::Error)? {
             return Err(AgenticLoopStatus::Error(reason));
@@ -481,6 +519,19 @@ async fn exec_chat_with_retry(
         if let Some(reason) = ctx.quota_notice(Some(&error.to_string())).map_err(AgenticLoopStatus::Error)? {
             ctx.observer.on_log("rate_limited", reason.clone());
             return Err(AgenticLoopStatus::Error(reason));
+        }
+        let details = super::chat::extract_http_error_details(&error);
+        let overflow = context_overflow(&error.to_string())
+            || details.response_body.as_deref().is_some_and(context_overflow);
+        if overflow && !reduced && results.trim(messages) {
+            reduced = true;
+            ctx.observer.on_log("context_reduced", format!("第 {round} 轮超出上下文，缩短已有工具结果后重新请求模型"));
+            continue;
+        }
+        if overflow || permanent_request_error(details.status_code) || super::chat::is_non_retryable_auth_error(&error) {
+            return Err(AgenticLoopStatus::Error(format!(
+                "运行 {} 第 {round} 轮模型请求失败，停止重复提交相同请求：{error}", ctx.run_label
+            )));
         }
         let Some(delay) = ctx.limits.retry_delays_secs.get(attempt).copied() else {
             return Err(AgenticLoopStatus::Error(format!(
@@ -727,6 +778,7 @@ async fn run_soft_wrap_up(
 }
 
 pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> AgenticLoopResult {
+    let mut results = ResultWindow::default();
     let mut messages: Vec<(String, String, Vec<MessageAttachment>)> = Vec::new();
     let mut round: usize = 0;
     let mut tool_calls_total: usize = 0;
@@ -753,7 +805,11 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
     }) {
         Ok(rows) => {
             for (msg, attachment_opt) in &rows {
-                messages.push((msg.message_type.clone(), msg.content.clone(), attachment_opt.iter().cloned().collect()));
+                let mut content = msg.content.clone();
+                if ctx.result_reader && msg.message_type == "tool_result" {
+                    results.prepare(&mut content, msg.id);
+                }
+                messages.push((msg.message_type.clone(), content, attachment_opt.iter().cloned().collect()));
             }
         }
         Err(e) => {
@@ -816,7 +872,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
         let native = ctx.tool_config.as_ref().is_some_and(|config| !config.tools.is_empty());
         let mut mode = ReplyMode::new(native, false);
         let saved = loop {
-            let response = match exec_chat_with_retry(ctx, &messages, round, deadline, mode).await {
+            let response = match exec_chat_with_retry(ctx, &mut messages, &mut results, round, deadline, mode).await {
                 Ok(response) => response,
                 Err(status) => return result(String::new(), round, tool_calls_total, tool_calls_success, tool_calls_failed, status),
             };
@@ -945,7 +1001,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
             } else {
                 tc.call_id.clone()
             };
-            let tool_result_content = format!(
+            let mut tool_result_content = format!(
                 "Tool execution completed:\n\nTool Call ID: {}\nTool: {}\nServer: {}\nParameters: {}\nResult:\n{}",
                 tool_result_call_id.as_str(),
                 tool_name,
@@ -967,15 +1023,28 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 Some(generation_group_id.clone()),
                 None,
             );
-            if !images.is_empty() {
-                let saved = saved_result.and_then(|message| {
-                    ctx.conversation_db.attachment_repo()?.replace_tool_images(message.id, &images)?;
-                    Ok(())
-                });
-                if let Err(error) = saved {
-                    return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed,
-                        AgenticLoopStatus::Error(format!("保存工具图片失败：{error}")));
+            let storage = match saved_result {
+                Err(error) => {
+                    tracing::warn!(%tool_name, %error, "failed to persist tool result, continuing in memory");
+                    ResultStorage::MessageFailed
                 }
+                Ok(message) if images.is_empty() => ResultStorage::Saved(message.id),
+                Ok(message) => {
+                    let saved = ctx.conversation_db.attachment_repo()
+                        .and_then(|repo| repo.replace_tool_images(message.id, &images).map_err(Into::into));
+                    match saved {
+                        Ok(_) => ResultStorage::Saved(message.id),
+                        Err(error) => {
+                            tracing::warn!(%tool_name, %error, "failed to persist tool images, continuing in memory");
+                            ResultStorage::ImagesFailed(message.id)
+                        }
+                    }
+                }
+            };
+            if let Some(notice) = prepare_tool_feedback(
+                &mut tool_result_content, storage, success, ctx.result_reader.then_some(&mut results),
+            ) {
+                ctx.observer.on_log("tool_result_save_failed", format!("{tool_name}：{notice}"));
             }
             messages.push(("tool_result".to_string(), tool_result_content, images));
             ctx.observer.on_log(

@@ -11,19 +11,65 @@ use std::fs;
 use std::io::Write;
 use tempfile::TempDir;
 
+#[tokio::test]
+async fn test_read_file_search_hit_marks_only_the_reading_conversation() {
+    let state = OperationState::new();
+    let path = "demo/index.html";
+    for (word, hit) in [("missing", false), ("hello", true)] {
+        let request = ReadFileRequest {
+            file_path: path.into(), query: Some(word.into()), limit: Some(1), ..Default::default()
+        };
+        let reader = std::io::Cursor::new("first\n<p>hello</p>\nlast".as_bytes());
+        let result = FileOperations::read_contents(reader, &request).unwrap();
+        let ReadFileResponse::Text { ref content, matched, .. } = result else { panic!() };
+        assert_eq!(matched, Some(hit));
+        assert_eq!(content, if hit { "<p>hello</p>\n" } else { "" });
+        FileOperations::record_text_read(&state, Some(7), &result).await;
+        assert_eq!(state.has_file_been_read_for_conversation(path, Some(7)).await, hit);
+        assert!(!state.has_file_been_read_for_conversation(path, Some(8)).await);
+    }
+}
+
+#[test]
+fn test_read_file_signed_offsets_and_ranges() {
+    let bytes = "第一行\n第二行\n第三行".as_bytes();
+    for (params, expected, start, end) in [
+        (serde_json::json!({"limit":2}), "第一行\n第二行\n", 1, 2),
+        (serde_json::json!({"offset":-2}), "第二行\n第三行", 2, 3),
+        (serde_json::json!({"offset":-2,"limit":1}), "第二行\n", 2, 2),
+        (serde_json::json!({"offset":-1}), "第三行", 3, 3),
+        (serde_json::json!({"offset":-50,"limit":1}), "第一行\n", 1, 1),
+        (serde_json::json!({"offset":i64::MIN,"limit":1}), "第一行\n", 1, 1),
+        (serde_json::json!({"offset":0,"limit":1}), "第一行\n", 1, 1),
+        (serde_json::json!({"offset":2,"limit":1}), "第二行\n", 2, 2),
+    ] {
+        let mut args = params;
+        args["file_path"] = serde_json::json!("local.txt");
+        let req: ReadFileRequest = serde_json::from_value(args).unwrap();
+        req.validate().unwrap();
+        let response = FileOperations::read_contents(std::io::Cursor::new(bytes), &req).unwrap();
+        let ReadFileResponse::Text { ref content, .. } = response else { panic!("expected text") };
+        assert_eq!(content, expected);
+        let result = response.into_tool_result();
+        assert_eq!(result["metadata"]["start_line"], start);
+        assert_eq!(result["metadata"]["end_line"], end);
+        assert_eq!(result["metadata"]["has_more"], end < 3);
+    }
+}
+
 #[test]
 fn test_tool_image_read_detects_bytes_and_preserves_text_ranges() {
     use image::{DynamicImage, ImageFormat};
     use std::io::Cursor;
 
-    let mut request = ReadFileRequest { file_path: "sample.txt".into(), offset: None, limit: None };
+    let mut request = ReadFileRequest { file_path: "sample.txt".into(), ..Default::default() };
     for (format, mime) in [
         (ImageFormat::Png, "image/png"), (ImageFormat::Jpeg, "image/jpeg"),
         (ImageFormat::WebP, "image/webp"), (ImageFormat::Gif, "image/gif"),
     ] {
         let mut bytes = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(6, 3).write_to(&mut bytes, format).unwrap();
-        let result = FileOperations::read_contents(bytes.get_ref().as_slice(), &request)
+        let result = FileOperations::read_contents(Cursor::new(bytes.get_ref()), &request)
             .unwrap().into_tool_result();
         let content = &result["content"];
         assert!(content[0]["text"].as_str().unwrap().contains("6×3"));
@@ -33,21 +79,22 @@ fn test_tool_image_read_detects_bytes_and_preserves_text_ranges() {
         let images = crate::api::ai::tool_images::extract(&mut raw);
         assert_eq!(images.len(), 1);
         assert!(!raw.contains(content[1]["data"].as_str().unwrap()));
-        assert!(FileOperations::read_contents(&bytes.get_ref()[..12], &request).is_err());
+        assert!(FileOperations::read_contents(Cursor::new(&bytes.get_ref()[..12]), &request).is_err());
     }
     let mut bytes = Cursor::new(Vec::new());
     DynamicImage::new_rgb8(4000, 20).write_to(&mut bytes, ImageFormat::Png).unwrap();
-    let preview = FileOperations::read_contents(bytes.get_ref().as_slice(), &request)
+    let preview = FileOperations::read_contents(Cursor::new(bytes.get_ref()), &request)
         .unwrap().into_tool_result();
     let summary = preview["content"][0]["text"].as_str().unwrap();
     assert!(summary.contains("4000×20") && summary.contains("2000×10"));
     request.limit = Some(1);
-    let err = FileOperations::read_contents(bytes.get_ref().as_slice(), &request).err().unwrap();
+    let err = FileOperations::read_contents(Cursor::new(bytes.get_ref()), &request).err().unwrap();
     assert!(err.contains("limit"));
     request.offset = Some(2);
-    let text = FileOperations::read_contents("BMP\n第二行\nthird".as_bytes(), &request)
+    let text = FileOperations::read_contents(Cursor::new("BMP\n第二行\nthird".as_bytes()), &request)
         .unwrap().into_tool_result();
-    assert_eq!(text["content"][0]["text"], "第二行\n");
+    assert!(text["content"][0]["text"].as_str().unwrap().starts_with("第二行\n"));
+    assert_eq!(text["metadata"]["next_offset"], 3);
     assert_eq!(text["metadata"]["has_more"], true);
 }
 
@@ -164,9 +211,9 @@ fn test_read_file_offset_beyond_file() {
     assert_eq!(start_idx, total_lines);
 }
 
-/// 测试长行截断
+/// 原生 ACP 继续保留原来的单行限制。
 #[test]
-fn test_read_file_long_line_truncation() {
+fn test_read_file_acp_long_line_truncation() {
     let mut text = String::new();
     FileOperations::append_line(&mut text, &"数".repeat(3000));
     assert_eq!(text, format!("{}...[truncated]", "数".repeat(2000)));

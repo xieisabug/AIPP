@@ -43,6 +43,19 @@ fn test_builtin_upgrade_repairs_missing_tool_during_butler_send() {
     }
 }
 
+#[test]
+fn test_scheduled_tools_hide_empty_fixed_operations_even_on_configured_servers() {
+    for butler_mode in [false, true] {
+        for has_operations in [false, true] {
+            let mut servers = vec![server(1, "aipp:agent")];
+            filter_scheduled_tools(&mut servers, butler_mode, has_operations);
+            let has = |name: &str| servers[0].tools.iter().any(|t| t.name == name);
+            assert_eq!(has("run_authorized_operation"), has_operations);
+            assert!(has("schedule_task"));
+        }
+    }
+}
+
 fn server(id: i64, command: &str) -> MCPServerWithTools {
     MCPServerWithTools { id, name:command.into(),summary:String::new(),command:Some(command.into()),is_enabled:false,
         tools:get_builtin_tools_for_command(command).into_iter().enumerate().map(|(n,t)|MCPToolInfo {

@@ -1,15 +1,47 @@
 use serde::{Deserialize, Serialize};
 
-/// 文件读取请求
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReadFileRequest {
-    /// 文件的绝对路径
-    pub file_path: String,
-    /// 开始读取的行号（1-indexed，可选）
-    pub offset: Option<usize>,
-    /// 读取的行数限制（可选）
-    pub limit: Option<usize>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadUnit {
+    Line,
+    Char,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReadFileRequest {
+    pub file_path: String,
+    pub offset: Option<i64>,
+    pub limit: Option<usize>,
+    pub unit: Option<ReadUnit>,
+    pub query: Option<String>,
+}
+
+impl ReadFileRequest {
+    /// 行和字符都从 1 起算，负数从末尾定位。兼容旧调用的 0。
+    pub(crate) fn start_index(&self, total: usize) -> usize {
+        let offset = self.offset.unwrap_or(1);
+        if offset < 0 {
+            let distance = usize::try_from(offset.unsigned_abs()).unwrap_or(usize::MAX);
+            total.saturating_sub(distance)
+        } else {
+            usize::try_from(offset).unwrap_or(usize::MAX).saturating_sub(1)
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.limit == Some(0) {
+            return Err("limit 必须大于 0".into());
+        }
+        if let Some(query) = &self.query {
+            if query.is_empty() || query.contains('\n') || query.chars().count() > TEXT_PAGE_SIZE {
+                return Err(format!("query 需要 1 到 {TEXT_PAGE_SIZE} 个字符的单行关键词"));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) const TEXT_PAGE_SIZE: usize = 4000;
 
 /// 文件读取响应
 pub enum ReadFileResponse {
@@ -19,7 +51,8 @@ pub enum ReadFileResponse {
         start_line: usize,
         end_line: usize,
         total_lines: usize,
-        has_more: bool,
+        next: Option<(ReadUnit, usize)>,
+        matched: Option<bool>,
     },
     Image(crate::utils::prompt_image::PromptImage),
 }
@@ -28,14 +61,26 @@ impl ReadFileResponse {
     pub fn into_tool_result(self) -> serde_json::Value {
         use serde_json::json;
         match self {
-            Self::Text { file_path, content, start_line, end_line, total_lines, has_more } => json!({
-                "content": [{"type": "text", "text": content}],
-                "isError": false,
-                "metadata": {
-                    "file_path": file_path, "start_line": start_line, "end_line": end_line,
-                    "total_lines": total_lines, "has_more": has_more
+            Self::Text { file_path, content, start_line, end_line, total_lines, next, matched } => {
+                // 部分模型通道只转发 text，续读位置也要对模型可见。
+                let mut text = content;
+                if matched == Some(false) {
+                    text = format!("从指定位置起未找到匹配，共 {total_lines} 行。");
+                } else if let Some((unit, offset)) = next {
+                    let name = if unit == ReadUnit::Char { "char" } else { "line" };
+                    text.push_str(&format!("\n[续读用 unit=\"{name}\", offset={offset}]"));
                 }
-            }),
+                json!({
+                    "content": [{"type": "text", "text": text}],
+                    "isError": false,
+                    "metadata": {
+                        "file_path": file_path, "start_line": start_line, "end_line": end_line,
+                        "total_lines": total_lines, "has_more": next.is_some(),
+                        "next_unit": next.map(|n| n.0), "next_offset": next.map(|n| n.1),
+                        "matched": matched
+                    }
+                })
+            }
             Self::Image(image) => {
                 let mut summary = format!(
                     "已读取图片，原图 {}×{}，附图 {}。",

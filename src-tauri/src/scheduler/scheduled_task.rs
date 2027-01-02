@@ -3,11 +3,10 @@
 //! 每个到期时点在一个事务里写入运行记录并推进下一次时间（见
 //! [`ScheduledTaskDatabase::claim_occurrence`]），之后的任何检查失败都只会把这条记录
 //! 结束为「跳过」并写明原因，不会让同一时点被反复处理。
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use tauri::Emitter;
-use tokio::sync::Semaphore;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -17,8 +16,6 @@ use crate::scheduler::expr::Schedule;
 use crate::scheduler::service::{self, MISSED_SKIP};
 use crate::scheduler::ScheduledRunKind;
 
-/// 同时执行的定时任务上限，避免同一时刻撞上模型限流。
-const MAX_CONCURRENT_RUNS: usize = 3;
 /// 每次最多记录多少个更早错过的时段（每分钟一次的任务停了一天也只记这么多）。
 const MISSED_RECORD_LIMIT: usize = 20;
 /// 列举错过时段的上限。
@@ -28,11 +25,6 @@ const SKIP_GRACE: chrono::Duration = chrono::Duration::minutes(5);
 
 // The first scan happens when the process starts; mobile does not replay earlier occurrences.
 static FIRST_SCHEDULER_SCAN: OnceLock<DateTime<Utc>> = OnceLock::new();
-
-fn run_slots() -> Arc<Semaphore> {
-    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    SLOTS.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_RUNS))).clone()
-}
 
 /// 一个到期任务这次怎么处理。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,11 +72,7 @@ fn emit_changed(app: &tauri::AppHandle, task_id: i64) {
 }
 
 fn spawn_execution(app: &tauri::AppHandle, task: ScheduledTask, run_id: String, scheduled_for: DateTime<Utc>, kind: ScheduledRunKind) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _permit = run_slots().acquire_owned().await;
-        execute_claimed_run(app, task, run_id, scheduled_for, kind).await;
-    });
+    tauri::async_runtime::spawn(execute_claimed_run(app.clone(), task, run_id, scheduled_for, kind));
 }
 
 pub async fn run_scheduled_tasks(app_handle: &tauri::AppHandle) -> Result<(), String> {

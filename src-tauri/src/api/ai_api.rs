@@ -36,6 +36,7 @@ use crate::errors::AppError;
 use crate::feishu::maybe_schedule_butler_feishu_relay_for_aipp_turn;
 use crate::mcp::execution_api::cancel_mcp_tool_calls_by_conversation;
 use crate::mcp::{collect_mcp_info_for_conversation, format_mcp_prompt, MCPInfoForAssistant};
+use crate::mcp::tool_result::ResultWindow;
 use crate::plugin::hook_bus::PluginHookBus;
 use crate::skills::{
     build_active_skill_attachments, collect_skills_info_for_assistant_with_additions,
@@ -310,8 +311,13 @@ async fn fit_chat_context(
     context: CompactionContext<'_>,
     mcp_info: &MCPInfoForAssistant,
     native: bool,
-) -> Result<context_manager::FitResult, AppError> {
+) -> Result<(context_manager::FitResult, Option<ResultWindow>), AppError> {
     let conversation_id = context.conversation_id;
+    // 在预算估算前仅处理请求副本。这里仍有与每条消息对应的真实数据库编号。
+    let mut results = crate::mcp::tool_result::enabled(mcp_info).then(ResultWindow::default);
+    if let Some(window) = &mut results {
+        window.history(&mut messages, &context.message_ids);
+    }
     let align_prompt = |messages: &mut [context_manager::MessageTuple]| {
         if let Some(head) = messages.first_mut().filter(|m| m.0 == "system") {
             crate::api::butler_api::refresh_retired_work_guidance(&mut head.1);
@@ -325,7 +331,7 @@ async fn fit_chat_context(
         if result.compacted {
             align_prompt(&mut result.messages);
         }
-        Ok::<_, AppError>(result)
+        Ok::<_, AppError>((result, results))
     }.await;
     if let Err(error) = &result {
         report_pre_request_error_in_conversation(app_handle, conversation_id, &error.to_string()).await;
@@ -635,12 +641,14 @@ async fn backfill_request_message_list(
     conversation_id: i64,
     mut message_list: Vec<(String, String, Vec<MessageAttachment>)>,
     resolve_pending: bool,
+    results: Option<&mut ResultWindow>,
 ) -> Result<Vec<(String, String, Vec<MessageAttachment>)>, AppError> {
     crate::mcp::execution_api::backfill_missing_tool_results(
         app_handle,
         conversation_id,
         &mut message_list,
         resolve_pending,
+        results,
     )
     .await
     .map_err(|error| AppError::DatabaseError(format!("回填工具结果失败: {}", error)))?;
@@ -2423,7 +2431,7 @@ pub async fn ask_ai(
             &init_message_list,
         )
         .await;
-        let fit_result = fit_chat_context(
+        let (fit_result, mut results) = fit_chat_context(
             &app_handle_clone,
             init_message_list,
             &budget,
@@ -2483,6 +2491,7 @@ pub async fn ask_ai(
             conversation_id,
             request_message_list,
             true,
+            results.as_mut(),
         )
         .await?;
 
@@ -2511,6 +2520,7 @@ pub async fn ask_ai(
         let execution = ChatExecution {
             config: &chat_config,
             chat_request: &chat_request,
+            results: results.as_ref(),
             conversation_id,
             conversation_db: &conversation_db,
             window: &window_clone,
@@ -2976,7 +2986,7 @@ async fn continue_after_tools(
         &init_message_list,
     )
     .await;
-    let fit_result = fit_chat_context(
+    let (fit_result, mut results) = fit_chat_context(
         &app_handle,
         init_message_list,
         &budget,
@@ -3029,7 +3039,7 @@ async fn continue_after_tools(
         instructions,
     );
     let request_message_list =
-        backfill_request_message_list(&app_handle, conversation_id, request_message_list, false).await?;
+        backfill_request_message_list(&app_handle, conversation_id, request_message_list, false, results.as_mut()).await?;
 
     validate_request_documents(&request_message_list, &model_code, &provider_api_type, &model_request_mode)?;
     let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
@@ -3058,6 +3068,7 @@ async fn continue_after_tools(
     let execution = ChatExecution {
         config: &chat_config,
         chat_request: &chat_request,
+        results: results.as_ref(),
         conversation_id,
         conversation_db: &conversation_db,
         window: &window_clone,
@@ -3541,7 +3552,7 @@ pub async fn regenerate_ai(
             &init_message_list,
         )
         .await;
-        let fit_result = fit_chat_context(
+        let (fit_result, mut results) = fit_chat_context(
             &app_handle_clone,
             init_message_list,
             &budget,
@@ -3578,6 +3589,7 @@ pub async fn regenerate_ai(
             conversation_id,
             request_message_list,
             true,
+            results.as_mut(),
         )
         .await?;
         validate_request_documents(&request_message_list, &regenerate_model_code, &regenerate_provider_api_type, &regenerate_model_request_mode)?;
@@ -3612,6 +3624,7 @@ pub async fn regenerate_ai(
         let execution = ChatExecution {
             config: &chat_config,
             chat_request: &chat_request,
+            results: results.as_ref(),
             conversation_id,
             conversation_db: &conversation_db,
             window: &window_clone,

@@ -765,6 +765,7 @@ pub(crate) fn unattended_contract(
     started_at: DateTime<Utc>,
     deliver_target: &str,
     previous: Option<&str>,
+    has_fixed_operations: bool,
 ) -> String {
     let late = started_at - scheduled_for;
     let timing = if late > LATE_NOTICE_AFTER {
@@ -784,11 +785,16 @@ pub(crate) fn unattended_contract(
         ),
         _ => format!("你的最终回复会以你的身份发到{deliver_target}，每次都会发送。"),
     };
+    let operations = if has_fixed_operations {
+        "- 执行固定操作前，用 run_authorized_operation 查询本任务的预授权清单，匹配时按编号执行，不得改写参数。查询成功但 available 为空，只表示没有可按编号执行的固定操作。其他步骤继续在任务范围内调用所需工具，动态操作按实际调用审核。"
+    } else {
+        "- 直接在任务范围内调用所需工具，系统按实际调用审核。请根据本次调用的结果判断权限。"
+    };
     let previous = previous.map(|p| format!("\n以下历史记录仅供参考，不能据此判断本次权限。\n{p}")).unwrap_or_default();
     format!(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
-- 执行固定操作前，用 run_authorized_operation 查询本任务的预授权清单，匹配时按编号执行，不得改写参数。已声明的必需固定操作缺少授权或授权失效时，停止该操作，不得改用动态调用绕过。\n\
-- 查询成功但 available 为空，只表示没有可按编号执行的固定操作。其他步骤继续在任务范围内调用所需工具，动态操作按实际调用审核。不要仅凭空列表报告缺少权限或任务失败。\n\
+{operations}\n\
+- 已声明的必需固定操作缺少授权或授权失效时，停止该操作，不得改用动态调用绕过。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
 - 任务完成后，{delivery}直接写给用户，不要复述这段说明。\n\
 - 最终答复必须是实际结果。需要联网检索或执行操作时先调用工具，不得将准备、正在执行或工具调用文本作为结果。仅完成部分要求且有可用成果时，首行单独写 {TASK_PARTIAL}，随后给出可用成果和缺口。工具曾出错但最终完成全部要求时正常回复。\n\
@@ -924,6 +930,7 @@ async fn run_api_loop(input: ApiLoop<'_>) -> Result<AgenticLoopResult, String> {
     let tool_config = build_tool_config_for_mcp(mcp_info, has_available_tools);
     let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();
     let loop_ctx = UnattendedLoopContext {
+        result_reader: crate::mcp::tool_result::enabled(mcp_info),
         app_handle,
         client: &client,
         model_name: &model_name,
@@ -1049,7 +1056,15 @@ async fn execute_run_inner(
     let mut mcp_info = collect_mcp_info_for_assistant(app_handle, task.assistant_id, None, None)
         .await
         .map_err(|e| RunError::Failed(e.to_string()))?;
-    crate::mcp::butler_tools::prepare_scheduled_run_tools(app_handle, &mut mcp_info.enabled_servers, task.butler_mode)
+    let has_fixed_operations = if webhook.is_some() {
+        false
+    } else {
+        let db = ScheduledTaskDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
+        automation::grants::has_scheduled_operations(&db, task).map_err(RunError::Failed)?
+    };
+    crate::mcp::butler_tools::prepare_scheduled_run_tools(
+        app_handle, &mut mcp_info.enabled_servers, task.butler_mode, has_fixed_operations,
+    )
         .map_err(|e| RunError::Failed(e.to_string()))?;
     // Agent 助手的工具定义由智能体经 MCP 桥接自行发布，不写进提示词。
     let mut assistant_prompt = if !is_agent && !mcp_info.enabled_servers.is_empty() && !mcp_info.use_native_toolcall {
@@ -1085,13 +1100,15 @@ async fn execute_run_inner(
             let count = db.read_task(task.id).ok().flatten().map(|t| t.run_count).unwrap_or(task.run_count).max(1);
             (count, previous_run_note(&db, task.id, run_id))
         };
-        assistant_prompt.push_str(&unattended_contract(task, run_number, scheduled_for, Utc::now(), &deliver_target, previous.as_deref()));
+        assistant_prompt.push_str(&unattended_contract(
+            task, run_number, scheduled_for, Utc::now(), &deliver_target, previous.as_deref(), has_fixed_operations,
+        ));
         compose_user_message_with_active_skills(&task_prompt_rendered, &slash.active_skills)
     };
     let model_detail = match executor {
         Executor::Agent(driver) => {
             let run = agent::AgentRun {
-                app_handle, task, run_id, scheduled_for, cancel_token,
+                app_handle, task, run_id, scheduled_for, cancel_token, has_fixed_operations,
                 assistant_detail: &assistant_detail, assistant_name: &assistant_name, driver: &driver,
             };
             return agent::execute(run, assistant_prompt, task_prompt_with_skills).await;
@@ -1139,6 +1156,7 @@ async fn execute_run_inner(
     // ── 5. 执行 ───────────────────────────────────────────────────────
     let _active = crate::scheduler::agent_run::register(conversation_id,crate::scheduler::agent_run::ActiveRun{
         task:task.clone(),assistant_name:assistant_name.clone(),run_id:run_id.into(),cancel:cancel_token.clone(),
+        has_fixed_operations,
     });
     let gate_adapter = ScheduledToolGate {
         ctx: GateContext {

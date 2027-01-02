@@ -82,12 +82,12 @@ mod tests {
     #[test]
     fn test_unattended_contract_explains_delivery_lateness_and_self_pause() {
         let scheduled: DateTime<Utc> = "2026-11-12T08:00:00Z".parse().unwrap();
-        let on_time = unattended_contract(&task("always"), 3, scheduled, scheduled + ChronoDuration::seconds(30), "与健身教练的私聊", None);
+        let on_time = unattended_contract(&task("always"), 3, scheduled, scheduled + ChronoDuration::seconds(30), "与健身教练的私聊", None, false);
         assert!(on_time.contains("第 3 次运行") && on_time.contains("与健身教练的私聊") && on_time.contains("每次都会发送"));
         assert!(on_time.contains("pause") && on_time.contains("task_id=6"));
         assert!(on_time.contains("[TASK_FAILED]"));
         assert!(!on_time.contains("晚了"));
-        let late = unattended_contract(&task("if_needed"), 3, scheduled, scheduled + ChronoDuration::hours(2), "x", Some("上一次运行：已发送"));
+        let late = unattended_contract(&task("if_needed"), 3, scheduled, scheduled + ChronoDuration::hours(2), "x", Some("上一次运行：已发送"), false);
         assert!(late.contains("晚了约 120 分钟") && late.contains(NO_REPLY));
         assert!(late.contains("上一次运行：已发送"));
         assert!(late.contains("用户此刻不在场"));
@@ -98,11 +98,16 @@ mod tests {
         let scheduled = Utc::now();
         let previous = "上一次运行：未完成。操作授权列表为空，缺少仓库读取和推送授权。";
         let prompt = unattended_contract(
-            &task("if_needed"), 3, scheduled, scheduled, "私聊", Some(previous),
+            &task("if_needed"), 3, scheduled, scheduled, "私聊", Some(previous), false,
         );
         let (rules, history) = prompt.split_once("以下历史记录仅供参考").unwrap();
         assert!(history.contains("不能据此判断本次权限"));
         assert!(history.contains(previous));
+        assert!(!rules.contains("run_authorized_operation"));
+        assert!(rules.contains("直接在任务范围内调用所需工具"));
+        assert!(rules.contains("不得改用动态调用绕过"));
+        let rules = unattended_contract(&task("if_needed"), 3, scheduled, scheduled, "私聊", None, true);
+        assert!(rules.contains("run_authorized_operation"));
         assert!(rules.contains("available 为空，只表示没有可按编号执行的固定操作"));
         assert!(rules.contains("继续在任务范围内调用所需工具，动态操作按实际调用审核"));
         assert!(rules.contains("不得改用动态调用绕过"));

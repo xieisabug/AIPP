@@ -1042,21 +1042,24 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
         Some("operation") => vec![
             BuiltinToolInfo {
                 name: "read_file".into(),
-                description: "用绝对路径读取文本或图片。文本原样返回，不加行号，可用 offset、limit 分行读取。需要看图时直接读取 PNG、JPEG、WebP 或 GIF（最多 64 MiB），返回尺寸和图片内容块，过大的图片会缩小。图片不要传 offset、limit，无需自行转 Base64。".into(),
+                description: "读取本地绝对路径或当前会话给出的 aipp://tool-output/ 地址。文本每页最多 4000 字符，按返回的 unit 和 offset 续读，续读时去掉 query。读取 PNG、JPEG、WebP 或 GIF（最多 64 MiB）只传路径，过大的图片会缩小，无需转 Base64。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "file_path": {
                             "type": "string",
-                            "description": "要读取的文件的绝对路径"
+                            "description": "本地绝对路径或工具输出预览给出的完整 AIPP 地址"
                         },
+                        "query": {"type":"string","minLength":1,"maxLength":4000,"description":"从 offset 起查找首次匹配的单行原文，区分大小写。默认从命中行读取，按字符时从关键词读取"},
+                        "unit": {"type":"string","enum":["line","char"],"description":"offset 和 limit 的单位，默认 line 按行，char 按字符"},
                         "offset": {
-                            "type": "number",
-                            "description": "开始读取的行号（1-indexed）。仅在文件过大无法一次读取时使用"
+                            "type": "integer",
+                            "description": "起始位置，首位为 1，末位为 -1。负数从末尾定位，超出开头时从头读"
                         },
                         "limit": {
-                            "type": "number",
-                            "description": "要读取的行数。仅在文件过大无法一次读取时使用"
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "向后读取的数量，默认 2000 行或 4000 字符"
                         }
                     },
                     "required": ["file_path"]
@@ -1197,8 +1200,10 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                         "old_string": {"type":"string","description":"edit 要匹配的原文"},
                         "new_string": {"type":"string","description":"edit 的替换文本"},
                         "replace_all": {"type":"boolean","description":"edit 是否替换所有匹配，默认 false"},
-                        "offset": {"type":"integer","description":"read 的起始行，从 1 开始"},
-                        "limit": {"type":"integer","description":"read 的最大行数"}
+                        "offset": {"type":"integer","description":"read 的起始位置，首位为 1，末位为 -1"},
+                        "limit": {"type":"integer","minimum":1,"description":"read 的读取数量，每页最多 4000 字符"},
+                        "unit": {"type":"string","enum":["line","char"],"description":"read 默认按行，char 按字符"},
+                        "query": {"type":"string","minLength":1,"maxLength":4000,"description":"read 从 offset 起定位首次匹配的单行原文，区分大小写"}
                     },
                     "required":["action","file_path"],
                     "additionalProperties":false

@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
 use tracing::{debug, info};
 
@@ -9,6 +9,11 @@ use super::types::*;
 
 /// 文件操作实现
 pub struct FileOperations;
+
+pub enum ReadTarget {
+    Tool,
+    Acp,
+}
 
 impl FileOperations {
     /// 默认读取行数限制
@@ -31,8 +36,10 @@ impl FileOperations {
         permission_manager: &PermissionManager,
         request: ReadFileRequest,
         conversation_id: Option<i64>,
+        target: ReadTarget,
     ) -> Result<ReadFileResponse, String> {
         let path = &request.file_path;
+        request.validate()?;
 
         // 检查路径是否为绝对路径
         if !Path::new(path).is_absolute() {
@@ -60,18 +67,35 @@ impl FileOperations {
         let response = tokio::task::spawn_blocking(move || {
             let file = File::open(&request.file_path)
                 .map_err(|e| format!("Failed to open file: {e}"))?;
-            Self::read_contents(BufReader::new(file), &request)
+            Self::read_for_target(BufReader::new(file), &request, target)
         }).await.map_err(|e| format!("文件读取任务失败：{e}"))??;
-        // A preview must not authorize overwriting a binary image with UTF-8 text.
-        if let ReadFileResponse::Text { file_path, .. } = &response {
-            state.record_file_read_for_conversation(file_path, conversation_id).await;
-        }
+        Self::record_text_read(state, conversation_id, &response).await;
         Ok(response)
     }
 
-    pub(super) fn read_contents(
-        mut reader: impl BufRead,
+    pub(super) async fn record_text_read(
+        state: &OperationState,
+        conversation_id: Option<i64>,
+        response: &ReadFileResponse,
+    ) {
+        // 命中并返回局部正文也算已读。未命中和图片预览不授予文本覆盖权限。
+        if let ReadFileResponse::Text { file_path, matched: None | Some(true), .. } = response {
+            state.record_file_read_for_conversation(file_path, conversation_id).await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_contents(
+        reader: impl BufRead + Seek,
         request: &ReadFileRequest,
+    ) -> Result<ReadFileResponse, String> {
+        Self::read_for_target(reader, request, ReadTarget::Tool)
+    }
+
+    fn read_for_target(
+        mut reader: impl BufRead + Seek,
+        request: &ReadFileRequest,
+        target: ReadTarget,
     ) -> Result<ReadFileResponse, String> {
         let path = &request.file_path;
         let header = reader.fill_buf().map_err(|e| format!("Failed to read file {path}: {e}"))?;
@@ -79,8 +103,8 @@ impl FileOperations {
         if matches!(image::guess_format(header), Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg
             | image::ImageFormat::WebP | image::ImageFormat::Gif))
         {
-            if request.offset.is_some() || request.limit.is_some() {
-                return Err("图片不支持按行读取，请移除 offset 和 limit 后重试。".into());
+            if request.offset.is_some() || request.limit.is_some() || request.query.is_some() || request.unit.is_some() {
+                return Err("图片只需路径，请移除 offset、limit、unit 和 query。".into());
             }
             const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
             let mut bytes = Vec::new();
@@ -97,7 +121,16 @@ impl FileOperations {
             }
             return Ok(ReadFileResponse::Image(image));
         }
-        let offset = request.offset.unwrap_or(1).max(1) - 1;
+        match target {
+            ReadTarget::Tool => super::text::read_page(reader, request),
+            ReadTarget::Acp => Self::read_acp_text(reader, request),
+        }
+    }
+
+    // 原生 ACP read_text_file 只返回纯文本，无法携带 MCP 的分页提示。
+    fn read_acp_text(reader: impl BufRead, request: &ReadFileRequest) -> Result<ReadFileResponse, String> {
+        let path = &request.file_path;
+        let offset = request.start_index(0);
         let limit = request.limit.unwrap_or(Self::DEFAULT_LINE_LIMIT);
         let mut total_lines = 0;
         let mut content = String::new();
@@ -120,7 +153,8 @@ impl FileOperations {
             start_line: start_idx + 1,
             end_line: end_idx,
             total_lines,
-            has_more: end_idx < total_lines,
+            next: (end_idx < total_lines).then_some((ReadUnit::Line, end_idx + 1)),
+            matched: None,
         })
     }
 

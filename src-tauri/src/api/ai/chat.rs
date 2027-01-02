@@ -315,7 +315,7 @@ pub(crate) fn merge_chat_response_metadata(
 }
 
 /// 从 genai::Error 中提取 HTTP 错误详情
-fn extract_http_error_details(error: &genai::Error) -> HttpErrorDetails {
+pub(super) fn extract_http_error_details(error: &genai::Error) -> HttpErrorDetails {
     let mut details = HttpErrorDetails::default();
 
     match error {
@@ -2599,6 +2599,7 @@ fn ensure_model_execution_current(
 pub(crate) struct ChatExecution<'a> {
     pub config: &'a super::config::ChatConfig,
     pub chat_request: &'a ChatRequest,
+    pub results: Option<&'a crate::mcp::tool_result::ResultWindow>,
     pub conversation_id: i64,
     pub conversation_db: &'a ConversationDatabase,
     pub window: &'a tauri::Window,
@@ -2646,6 +2647,7 @@ async fn handle_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> 
         ref generation_group_id_override, ref parent_group_id_override, ..
     } = execution;
     let mut main_attempts = 0;
+    let mut reduced = None;
     let cancel_token = if let Some(token_manager) = app_handle.try_state::<MessageTokenManager>() {
         token_manager.get_cancel_token(conversation_id).await
     } else {
@@ -2665,7 +2667,10 @@ async fn handle_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> 
         info!(attempt = main_attempts, max_attempts = max_retry_attempts, "stream chat attempt");
 
         let stream_result = attempt_stream_chat(
-            execution.clone(),
+            ChatExecution {
+                chat_request: reduced.as_ref().unwrap_or(execution.chat_request),
+                ..execution.clone()
+            },
             cancel_token.clone(),
             main_attempts,
             &retry_session_id,
@@ -2682,7 +2687,15 @@ async fn handle_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> 
 
                 // 认证/权限错误重试不会成功，直接按最终失败处理
                 let http_details = extract_http_details_from_anyhow(&e);
-                if main_attempts >= max_retry_attempts
+                let overflow = is_context_overflow(&http_details, &e);
+                if overflow && reduced.is_none() && !e.is::<StreamMessageWrite>() && !e.is::<StreamToolSetup>() {
+                    reduced = execution.results.and_then(|results| results.reduced(execution.chat_request));
+                    if reduced.is_some() {
+                        info!(conversation_id, "retrying stream with shorter tool results");
+                        continue;
+                    }
+                }
+                if overflow || main_attempts >= max_retry_attempts
                     || http_details.status_code == Some(400)
                     || is_non_retryable_auth_error(&e)
                     || e.is::<StreamMessageWrite>()
@@ -2801,7 +2814,7 @@ async fn attempt_stream_chat(
     let ChatExecution {
         config, chat_request, conversation_id, conversation_db, window, app_handle,
         need_generate_title, user_prompt, config_feature_map, generation_group_id_override,
-        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping,
+        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping, ..
     } = execution;
     let client = &config.client;
     let model_name = config.model_name.as_str();
@@ -3932,11 +3945,16 @@ async fn create_error_message(
     Ok(())
 }
 
+fn is_context_overflow(details: &HttpErrorDetails, error: &impl std::fmt::Display) -> bool {
+    use crate::mcp::tool_result::context_overflow;
+    context_overflow(&error.to_string()) || details.response_body.as_deref().is_some_and(context_overflow)
+}
+
 async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> {
     let ChatExecution {
         config, chat_request, conversation_id, conversation_db, window, app_handle,
         need_generate_title, user_prompt, config_feature_map, generation_group_id_override,
-        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping,
+        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping, results,
     } = execution;
     let client = &config.client;
     let model_name = config.model_name.as_str();
@@ -3971,8 +3989,10 @@ async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<
 
     let chat_result = {
         let mut attempts = 0;
+        let mut reduced = None;
         loop {
             attempts += 1;
+            let current_request = reduced.as_ref().unwrap_or(chat_request);
 
             info!(attempts, max_retry_attempts, "non stream chat attempt");
 
@@ -3983,10 +4003,10 @@ async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<
                         info!(conversation_id, "non-stream chat cancelled");
                         return Ok(());
                     }
-                    res = client.exec_chat(model_name, chat_request.clone(), Some(&non_stream_options)) => res,
+                    res = client.exec_chat(model_name, current_request.clone(), Some(&non_stream_options)) => res,
                 }
             } else {
-                client.exec_chat(model_name, chat_request.clone(), Some(&non_stream_options)).await
+                client.exec_chat(model_name, current_request.clone(), Some(&non_stream_options)).await
             };
 
             match exec_result {
@@ -3996,7 +4016,15 @@ async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<
                 }
                 Err(e) => {
                     let http_details = extract_http_error_details(&e);
-                    if attempts >= max_retry_attempts || http_details.status_code == Some(400) || is_non_retryable_auth_error(&e) {
+                    let overflow = is_context_overflow(&http_details, &e);
+                    if overflow && reduced.is_none() {
+                        reduced = results.and_then(|window| window.reduced(chat_request));
+                        if reduced.is_some() {
+                            info!(conversation_id, "retrying non-stream with shorter tool results");
+                            continue;
+                        }
+                    }
+                    if overflow || attempts >= max_retry_attempts || http_details.status_code == Some(400) || is_non_retryable_auth_error(&e) {
                         let raw_error = e.to_string();
                         let final_error =
                             http_details.response_body.clone().unwrap_or_else(|| raw_error.clone());

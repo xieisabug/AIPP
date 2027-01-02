@@ -212,13 +212,18 @@ pub fn inject(app: &tauri::AppHandle, servers: &mut Vec<MCPServerWithTools>, kin
 /// 定时任务运行的工具：管家模式创建的任务使用管家基线（全局 MCP、SuperAdmin、定时任务）；
 /// 其余按助手自己的配置。普通模型和 Agent 助手（经 MCP 桥接）用同一份。运行无人在场，去掉向用户提问和
 /// 个人保险箱（填值、批准都要用户在场）；运行中不做成员协作、不写长期记忆、不派独立任务。
-pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCPServerWithTools>, butler_mode: bool) -> Result<(), AppError> {
+pub fn prepare_scheduled_run_tools(
+    app: &tauri::AppHandle,
+    servers: &mut Vec<MCPServerWithTools>,
+    butler_mode: bool,
+    has_fixed_operations: bool,
+) -> Result<(), AppError> {
     let db = MCPDatabase::new(app)?;
     if butler_mode {
         add_baseline(servers, globally_enabled_servers(&db)?);
     }
     let stored = db.get_mcp_servers()?;
-    let mut wanted: Vec<(&str, Vec<&str>)> = vec![("aipp:agent", vec!["schedule_task","run_authorized_operation"])];
+    let mut wanted: Vec<(&str, Vec<&str>)> = vec![("aipp:agent", vec!["schedule_task", "run_authorized_operation"])];
     if butler_mode && cfg!(desktop) {
         wanted.push(("aipp:superadmin", vec!["superadmin_catalog", "superadmin_inspect", "superadmin_execute", "superadmin_batch", "superadmin_undo", "superadmin_audit_query"]));
     }
@@ -250,11 +255,20 @@ pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCP
             tools: direct,
         }]);
     }
+    filter_scheduled_tools(servers, butler_mode, has_fixed_operations);
+    super::builtin_mcp::office::inject(app, servers);
+    servers.retain(|s| !s.tools.is_empty());
+    servers.sort_by_key(|s| s.id);
+    Ok(())
+}
+
+fn filter_scheduled_tools(servers: &mut Vec<MCPServerWithTools>, butler_mode: bool, has_fixed_operations: bool) {
     for server in servers.iter_mut() {
         match server.command.as_deref() {
             Some("aipp:ui_interaction") => server.tools.retain(|t| !matches!(t.name.as_str(), "ask_user_question" | "present_choices")),
             Some("aipp:agent") => server.tools.retain(|t| {
-                !super::builtin_mcp::templates::is_butler_main_only_agent_tool(&t.name)
+                (has_fixed_operations || t.name != "run_authorized_operation")
+                    && !super::builtin_mcp::templates::is_butler_main_only_agent_tool(&t.name)
                     && !super::builtin_mcp::templates::is_proactive_only_agent_tool(&t.name)
                     && !crate::api::butler_peer::is_peer_tool(&t.name)
                     && !crate::api::butler_memory::is_tool(&t.name)
@@ -264,10 +278,6 @@ pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCP
         }
     }
     servers.retain(|s| s.command.as_deref() != Some(crate::vault::tool::COMMAND));
-    super::builtin_mcp::office::inject(app, servers);
-    servers.retain(|s| !s.tools.is_empty());
-    servers.sort_by_key(|s| s.id);
-    Ok(())
 }
 
 /// 定时任务里自动审核会静默拦下操作的智能体（见 `agent_driver::unattended`）额外拿到 AIPP 命令与文件工具，

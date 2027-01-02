@@ -1,5 +1,5 @@
 use super::*;
-use crate::mcp::builtin_mcp::templates::{is_butler_only_agent_tool, requires_butler_chat};
+use crate::mcp::builtin_mcp::templates::{is_agent_tool_visible_in_butler, is_butler_only_agent_tool, requires_butler_chat};
 
 #[test]
 fn test_proactive_tools_use_their_own_session_guard() {
@@ -7,8 +7,11 @@ fn test_proactive_tools_use_their_own_session_guard() {
         assert!(is_butler_only_agent_tool(&tool.name), "{}", tool.name);
         assert!(!requires_butler_chat(&tool.name), "{}", tool.name);
     }
-    for tool in ["butler_memory", "message_bot", "spawn_task_conversation"] {
+    for tool in ["butler_memory", "message_bot", "task_conversation_operation"] {
         assert!(requires_butler_chat(tool), "{tool}");
+    }
+    for kind in [PROACTIVE_RUN_KIND, "butler_main", "butler_contact"] {
+        assert!(!is_agent_tool_visible_in_butler(kind, "spawn_task_conversation"));
     }
 
     let db = crate::proactive::tests::db();

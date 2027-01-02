@@ -59,6 +59,10 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 **定时任务**：一个 `schedule` 字符串（ISO/相对、every、5 段 cron，本机时区，`scheduler/expr.rs`）；UI、`schedule_task` 工具、SuperAdmin `schedule.*` 统一走 `scheduler/service.rs`，不要各自写库。到点先登记运行并推进下一次时间、再做检查（`claim_occurrence`），任何结果都留记录并写明原因，不得静默重试。每次在隐藏 `scheduled_run` 会话里无人值守运行（指令必须自包含），工具调用经 `scheduler/gate.rs`：免审直接执行、其余模型审核（附任务指令为用户意图）、未通过交总管家裁决（`scheduler/escalation.rs`，`<scheduled_task_approval>` + `schedule_task.decide`），rm/删除与需用户批准的 SuperAdmin 动作直接拒绝；不挂起等人。执行助手可以是普通助手（`unattended_loop.rs`）或 Agent 助手（`api/scheduled_task_api/agent.rs` 经 `agent_driver::send_turn` 跑一轮）：两者用同一份 `prepare_scheduled_run_tools` 工具，Agent 的 MCP 调用经桥接走同一准入（`scheduler/agent_run.rs`），智能体自身的权限请求先由它自己的自动审核档过滤、再由 AIPP 审核且未通过直接拒绝；档位规则与「自动审核拦下不转询问」的接管工具见 `agent_driver/unattended.rs`，主动整理共用同一档位表。结果以执行助手身份投递（`scheduler/delivery.rs`，默认执行助手的私聊，投递前写一条 `origin=scheduled_task` 的触发消息保持角色交替，metadata 带 `scheduled_run_id` 保证幂等）。工具审核（`mcp/tool_review.rs`）普遍附带用户意图。见 [定时任务](./docs/product/09-定时任务.md)、[重设计 PRD](./docs/scheduled-task-redesign-prd.md)。
 
+不同定时任务各自启动，同一任务仍在登记事务中排重。普通模型和原生 Agent 共用本次运行的固定操作工具可见性判断，实际执行仍需复核授权。
+
+普通模型对话与无人值守任务共用 `mcp/tool_result.rs`。仅在当前已启用内置 `read_file` 时对发给模型的超长工具结果做预览，存库与界面保留原文。`aipp://tool-output/<消息编号>` 只读当前执行会话的工具输出，不授予本地文件权限。见[文件读取](./docs/product/06-内置工具.md#文件读取)。
+
 **本轮附加上下文入库**：当前时间、外部渠道/插件前缀、工作记录、引用/近期工作、长期记忆用 `<aipp_turn_context>` 接在用户消息正文末尾（附件之后）一起存储，发送内容 == 存储内容，下一轮、工具续写、重新生成都逐字回放（缓存前缀稳定、续写不丢上下文）。工作记录与近期工作和历史里最近一次相同时不重复附带。凡是把用户消息正文给人看或做检索/摘要/标题/转发的地方，都必须先去掉这块：Rust 用 `utils/turn_context.rs` 的 `visible`/`visible_sql`，前端用 `src/utils/turnContext.ts`（两端规则一致：以闭合标签结尾、从第一处“开标签+说明行”算起，用户自己打的标签不算）；界面只显示原话，这块（包括其中的记忆）一律不显示。
 
 

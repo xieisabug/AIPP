@@ -1,4 +1,24 @@
 use super::*;
+#[test]
+fn test_scheduled_operations_only_include_current_task_grants() {
+    let db = ScheduledTaskDatabase::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    db.create_tables().unwrap();
+    let t = db.create_task(&task()).unwrap();
+    let has = || grants::has_scheduled_operations(&db, &t).unwrap();
+    assert!(!has());
+    db.conn.execute(
+        "INSERT INTO operation_command(assistant,task,scope,name,spec,proof,created)
+         VALUES(?1,0,'assistant','chat','{}','{}',0), (?1,?2,?3,'task','{}','{}',0)",
+        params![t.assistant_id, t.id, store::binding(&t)],
+    ).unwrap();
+    assert!(has());
+    let mut changed = t.clone();
+    changed.task_prompt.push('!');
+    assert!(!grants::has_scheduled_operations(&db, &changed).unwrap());
+    db.conn.execute("UPDATE operation_command SET expires=0 WHERE task<>0", []).unwrap();
+    assert!(!has());
+}
+
 fn step(v: Value) -> Step {
     serde_json::from_value(v).unwrap()
 }

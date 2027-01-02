@@ -2,7 +2,7 @@ use tauri::AppHandle;
 use tracing::{debug, info, instrument};
 
 use super::bash_ops::BashOperations;
-use super::file_ops::FileOperations;
+use super::file_ops::{FileOperations, ReadTarget};
 use super::permission::PermissionManager;
 use super::state::OperationState;
 use super::types::*;
@@ -33,7 +33,7 @@ impl OperationHandler {
         conversation_id: Option<i64>,
     ) -> Result<ReadFileResponse, String> {
         info!("Handling read_file request");
-        FileOperations::read_file(state, &self.permission_manager(), request, conversation_id).await
+        FileOperations::read_file(state, &self.permission_manager(), request, conversation_id, ReadTarget::Tool).await
     }
 
     /// 写入文件

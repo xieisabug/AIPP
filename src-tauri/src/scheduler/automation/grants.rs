@@ -173,6 +173,26 @@ fn context(app: &AppHandle, cid: i64) -> Result<(Scope, Option<Revision>), Strin
     }
 }
 
+// 与 dispatch 共用命令筛选条件。运行开始时的可见性不能代替执行时复核。
+const COMMANDS: &str = "SELECT id,name,spec,proof FROM operation_command
+    WHERE assistant=?1 AND task=?2 AND (scope=?3 OR (task=0 AND scope='assistant'))
+    AND (expires IS NULL OR expires>?4)";
+
+pub(crate) fn has_scheduled_operations(
+    db: &ScheduledTaskDatabase,
+    task: &ScheduledTask,
+) -> Result<bool, String> {
+    if active(db, task)?.is_some_and(|rev| rev.plan.ai && !rev.plan.steps.is_empty()) {
+        return Ok(true);
+    }
+    db.conn
+        .prepare(COMMANDS)
+        .and_then(|mut stmt| {
+            stmt.exists(params![task.assistant_id, task.id, store::binding(task), Utc::now().timestamp()])
+        })
+        .map_err(|e| format!("查询任务 {} 的固定操作失败：{e}", task.id))
+}
+
 pub async fn dispatch(
     app: &AppHandle,
     cid: i64,
@@ -210,10 +230,7 @@ pub async fn dispatch(
         let db = db(app)?;
         let mut stmt = db
             .conn
-            .prepare(
-                "SELECT id,name,spec,proof FROM operation_command WHERE assistant=?1 AND task=?2
-            AND (scope=?3 OR (task=0 AND scope='assistant')) AND (expires IS NULL OR expires>?4)",
-            )
+            .prepare(COMMANDS)
             .map_err(|e| e.to_string())?;
         let mut rows = stmt
             .query(params![scope.assistant_id, task, key, Utc::now().timestamp()])

@@ -837,7 +837,7 @@ async fn persist_single_tool_result_message(
 pub async fn persist_terminal_tool_result_message(
     app_handle: &tauri::AppHandle,
     tool_call: &MCPToolCall,
-) -> Result<Option<String>> {
+) -> Result<Option<(i64, String)>> {
     if tool_call.status != "success" && tool_call.status != "failed" {
         return Ok(None);
     }
@@ -864,6 +864,7 @@ pub async fn persist_terminal_tool_result_message(
         })
         .and_then(|(message, _)| message.generation_group_id.clone());
 
+    let key = tool_result_message_key(tool_call_history_id(tool_call), tool_result_group_id.clone());
     let _ = persist_single_tool_result_message(
         app_handle,
         &conversation_db,
@@ -877,7 +878,8 @@ pub async fn persist_terminal_tool_result_message(
     )
     .await?;
 
-    Ok(Some(tool_result_content))
+    let saved = existing_tool_result_messages.get(&key).context("缺少已保存的工具结果编号")?;
+    Ok(Some((saved.id, tool_result_content)))
 }
 
 pub fn collect_required_tool_call_ids_from_message_list(
@@ -954,11 +956,12 @@ fn find_tool_result_insert_index(
     Some(insert_at)
 }
 
-pub async fn backfill_missing_tool_results(
+pub(crate) async fn backfill_missing_tool_results(
     app_handle: &tauri::AppHandle,
     conversation_id: i64,
     message_list: &mut Vec<(String, String, Vec<crate::db::conversation_db::MessageAttachment>)>,
     resolve_pending: bool,
+    mut results: Option<&mut crate::mcp::tool_result::ResultWindow>,
 ) -> Result<usize> {
     let required = collect_required_tool_call_ids_from_message_list(message_list);
     let existing = collect_tool_result_ids_from_message_list(message_list);
@@ -993,10 +996,13 @@ pub async fn backfill_missing_tool_results(
         if call.status != "success" && call.status != "failed" {
             continue;
         }
-        let Some(mut content) = persist_terminal_tool_result_message(app_handle, &call).await? else {
+        let Some((id, mut content)) = persist_terminal_tool_result_message(app_handle, &call).await? else {
             continue;
         };
         let images = crate::api::ai::tool_images::extract(&mut content);
+        if let Some(window) = results.as_deref_mut() {
+            window.prepare(&mut content, id);
+        }
         let result = ("tool_result".to_string(), content, images);
         if let Some(insert_at) = find_tool_result_insert_index(message_list, &history_id) {
             message_list.insert(insert_at, result);

@@ -15,6 +15,7 @@ mod content_redaction_tests;
 mod http_transport_tests;
 #[cfg(test)]
 mod http_transport_auth_tests;
+pub(crate) mod tool_result;
 pub mod tool_review;
 pub(crate) mod chat_review;
 pub(crate) mod tool_grants;

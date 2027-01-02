@@ -1358,15 +1358,13 @@ pub async fn execute_aipp_builtin_tool(
 
             match tool_name.as_str() {
                 "read_file" => {
-                    let file_path = args
-                        .get("file_path")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Missing required parameter: file_path".to_string())?;
-                    let offset = args.get("offset").and_then(|v| v.as_u64()).map(|v| v as usize);
-                    let limit = args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize);
-
-                    let request =
-                        ReadFileRequest { file_path: file_path.to_string(), offset, limit };
+                    let request: ReadFileRequest = serde_json::from_value(args)
+                        .map_err(|e| format!("read_file 参数无效：{e}"))?;
+                    if request.file_path.starts_with("aipp://") {
+                        let cid = conversation_id.ok_or("缺少当前会话")?;
+                        let response = crate::mcp::tool_result::read(&app_handle, cid, &request)?;
+                        return Ok(response.into_tool_result().to_string());
+                    }
 
                     match handler.read_file(&state, request, conversation_id).await {
                         Ok(response) => response.into_tool_result(),
