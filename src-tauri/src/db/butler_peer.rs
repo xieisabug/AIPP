@@ -781,15 +781,20 @@ pub fn claim(conn: &Connection, ex: &Exchange) -> rusqlite::Result<bool> {
         if ex.state == "queued" { (ex.target, "sending") } else { (ex.owner, "reply_sending") };
     super::butler_control::schema(conn)?;
 
-    // 受托方等待下级答复时，它正在处理的上级委托仍是 waiting；下级答复必须能送回去，不能被上级挡住。
+    // 调用方先检查会话是否忙。这里只保留投递互斥和未收尾回合的顺序保护。
+    // 有下级待回信时，waiting 只跟踪委托结果，不独占已空闲的收件会话。
+    let waiting_for_help = open_child_exists_sql("other.id");
     Ok(conn.execute(
-        "UPDATE butler_peer_exchange SET state=?1 WHERE id=?2 AND state=?3 AND stop_requested=0
+        &format!("UPDATE butler_peer_exchange SET state=?1 WHERE id=?2 AND state=?3 AND stop_requested=0
         AND NOT EXISTS(SELECT 1 FROM butler_task_control c WHERE c.conversation_id=?4 AND (c.paused=1 OR c.cancelled=1))
         AND (?3!='queued' OR NOT EXISTS(SELECT 1 FROM butler_task_control c WHERE c.conversation_id=butler_peer_exchange.owner AND (c.paused=1 OR c.delegation_stopped=1 OR c.cancelled=1)))
         AND NOT EXISTS (
-        SELECT 1 FROM butler_peer_exchange WHERE id!=?2 AND
-        ((target=?4 AND (state='sending' OR (state='waiting' AND id IS NOT ?5 AND ?6='queue')))
-         OR (owner=?4 AND (state='reply_sending' OR receipt_state='sending'))))",
+            SELECT 1 FROM butler_peer_exchange other WHERE other.id!=?2 AND (
+                (other.target=?4 AND other.state='sending')
+                OR (other.owner=?4 AND (other.state='reply_sending' OR other.receipt_state='sending'))
+                OR (other.target=?4 AND other.state='waiting' AND other.id IS NOT ?5
+                    AND ?6='queue' AND NOT {waiting_for_help})
+            ))"),
         params![next, ex.id, ex.state, destination, ex.parent, ex.delivery().1.as_str()],
     )? == 1)
 }
@@ -911,14 +916,16 @@ pub fn audience(conn: &Connection, ex: &Exchange, leg: &str) -> rusqlite::Result
     Ok(if to_user { "user" } else { "peer" })
 }
 
+// 领取新消息和结算旧委托必须用相同的条件。parent 仅传内部列名或绑定占位符。
+fn open_child_exists_sql(parent: &str) -> String {
+    format!("EXISTS(SELECT 1 FROM butler_peer_exchange child
+        WHERE child.parent={parent} AND coalesce(child.watch_completion,1)
+        AND (child.state IN {ACTIVE} OR child.receipt_state IN ('pending','sending')))")
+}
+
 /// 受托方为本协作向其他助手发出、尚未结束的下级协作（含待送回执）。
 pub fn has_open_children(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
-    conn.query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM butler_peer_exchange WHERE parent=?1 AND coalesce(watch_completion,1)
-            AND (state IN {ACTIVE} OR receipt_state IN ('pending','sending')))"),
-        [id],
-        |r| r.get(0),
-    )
+    conn.query_row(&format!("SELECT {}", open_child_exists_sql("?1")), [id], |r| r.get(0))
 }
 
 /// 会话（如独立任务）自己发起、仍未闭环的协作。任务据此暂缓收尾，避免把“已请人协助”当成最终交付。
@@ -1031,20 +1038,17 @@ fn settle_once(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow::Re
 }
 
 fn settle_waiting(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow::Result<bool> {
-    let mut trigger = ex.input_id.ok_or_else(|| anyhow::anyhow!("exchange={} 缺少接收消息", ex.id))?;
+    let input = ex.input_id.ok_or_else(|| anyhow::anyhow!("exchange={} 缺少接收消息", ex.id))?;
     // 受托方还在等它请来的协助：本协作尚未完成，不能把“已请人协助”当成答复。
     if has_open_children(conn, ex.id)? {
         return Ok(false);
     }
-    // A child result can resume this work after an unrelated user conversation.
-    // Only the response to this work's latest input can fulfill its watch.
-    if ex.watch_completion == Some(true) {
-        trigger = conn.query_row("SELECT coalesce(max(m.id),?2) FROM message m
-            WHERE m.conversation_id=?1 AND m.id>?2 AND m.message_type='user' AND CASE WHEN json_valid(m.metadata_json) THEN
-                json_extract(m.metadata_json,'$.origin')='butler_peer' AND json_extract(m.metadata_json,'$.leg') IN ('reply','receipt')
-                AND json_extract(m.metadata_json,'$.exchange_id') IN (SELECT id FROM butler_peer_exchange WHERE parent=?3) END",
-            params![ex.target,trigger,ex.id], |r| r.get(0))?;
-    }
+    // 等待期间会话可以接其他工作。旧版委托（watch_completion 为 NULL）也从本项最近的下级回信继续。
+    let trigger: i64 = conn.query_row("SELECT coalesce(max(m.id),?2) FROM message m
+        WHERE m.conversation_id=?1 AND m.id>?2 AND m.message_type='user' AND CASE WHEN json_valid(m.metadata_json) THEN
+            json_extract(m.metadata_json,'$.origin')='butler_peer' AND json_extract(m.metadata_json,'$.leg') IN ('reply','receipt')
+            AND json_extract(m.metadata_json,'$.exchange_id') IN (SELECT id FROM butler_peer_exchange WHERE parent=?3) END",
+        params![ex.target,input,ex.id], |r| r.get(0))?;
     // 下级协作的答复与回执属于本项工作的继续，不是新的用户消息。
     let boundary: Option<i64> = conn.query_row(
         "SELECT min(id) FROM message WHERE conversation_id=?1 AND id>?2 AND message_type='user'

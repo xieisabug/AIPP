@@ -702,6 +702,97 @@ fn delegate<'a>(owner: i64, target: i64, key: &'a str, body: &'a str) -> NewRequ
     NewRequest { owner, target, limit: 6, report_to_user: None, ..request(key, body) }
 }
 
+/// 受托助手已结束自己的回合，仍在等待下级的结果。
+fn waiting_for_help(db: &mut Connection, sender: i64, helper: i64, watch: Option<bool>) -> (Exchange, Exchange) {
+    message(db, sender, "user", "请核对");
+    let top = enqueue(db, NewRequest {
+        watch_completion: watch, ..delegate(sender, 20, "verify", "核对")
+    }).unwrap();
+    assert!(claim(db, &top).unwrap());
+    write_input(db, top.id, "request", 20, "核对", 1, "m").unwrap();
+    let child = enqueue(db, NewRequest {
+        watch_completion: watch, ..delegate(20, helper, "check", "请协助")
+    }).unwrap();
+    message(db, 20, "response", "[[NO_REPLY]]");
+    assert!(claim(db, &child).unwrap());
+    write_input(db, child.id, "request", helper, "请协助", 1, "m").unwrap();
+    (reread(db, top.id), reread(db, child.id))
+}
+
+#[test]
+fn peer_waiting_for_help_accepts_queued_work_and_resumes_own_result() {
+    for watch in [Some(true), None] {
+        let mut db = chain_database();
+        let (top, child) = waiting_for_help(&mut db, 10, 30, watch);
+        message(&db, 10, "user", "另一项工作");
+        let next = enqueue(&mut db, NewRequest {
+            watch_completion: Some(true), ..delegate(10, 20, "new", "另一项工作")
+        }).unwrap();
+        // 旧版本已积压的消息重启后仍然只投递一次。
+        recover(&db).unwrap();
+        assert!(!settle(&db, &top, true).unwrap());
+        assert!(claim(&db, &next).unwrap(), "等下级答复不应占用收件会话");
+        assert!(!claim(&db, &next).unwrap());
+        write_input(&mut db, next.id, "request", 20, "另一项工作", 1, "m").unwrap();
+        message(&db, 20, "response", "新工作已完成");
+        assert!(!settle(&db, &top, false).unwrap());
+        assert!(settle(&db, &next, false).unwrap());
+        assert_eq!(reread(&db, next.id).reply.as_deref(), Some("新工作已完成"));
+
+        message(&db, 30, "response", "已核对");
+        assert!(settle(&db, &child, false).unwrap());
+        assert!(claim(&db, &reread(&db, child.id)).unwrap());
+        write_input(&mut db, child.id, "reply", 20, "已核对", 1, "m").unwrap();
+        assert!(!settle(&db, &top, false).unwrap());
+        message(&db, 20, "response", "原工作已完成");
+        assert!(settle(&db, &top, false).unwrap());
+        assert_eq!(reread(&db, top.id).reply.as_deref(), Some("原工作已完成"));
+        assert!(!claim(&db, &next).unwrap());
+    }
+}
+
+#[test]
+fn peer_waiting_for_help_allows_other_senders_and_reverse_order_replies() {
+    let mut db = chain_database();
+    let (first, a) = waiting_for_help(&mut db, 10, 30, Some(true));
+    let (second, b) = waiting_for_help(&mut db, 60, 70, Some(true));
+    for (parent, child, answer) in [(&second, &b, "第二项"), (&first, &a, "第一项")] {
+        message(&db, child.target, "response", answer);
+        assert!(settle(&db, child, false).unwrap());
+        let reply = reread(&db, child.id);
+        assert!(claim(&db, &reply).unwrap());
+        write_input(&mut db, child.id, "reply", 20, answer, 1, "m").unwrap();
+        message(&db, 20, "response", answer);
+        assert!(settle(&db, parent, false).unwrap());
+        assert_eq!(reread(&db, parent.id).reply.as_deref(), Some(answer));
+    }
+}
+
+#[test]
+fn peer_waiting_for_help_accepts_unrelated_reply_before_failure_receipt() {
+    let mut db = chain_database();
+    message(&db, 20, "user", "先找资料");
+    let other = enqueue(&mut db, NewRequest {
+        watch_completion: Some(true), ..delegate(20, 60, "lookup", "查资料")
+    }).unwrap();
+    assert!(claim(&db, &other).unwrap());
+    write_input(&mut db, other.id, "request", 60, "查资料", 1, "m").unwrap();
+    let (top, child) = waiting_for_help(&mut db, 10, 30, Some(true));
+    fail(&db, child.id, "协助失败").unwrap();
+    message(&db, 60, "response", "资料已找到");
+    assert!(settle(&db, &other, false).unwrap());
+    assert!(claim(&db, &reread(&db, other.id)).unwrap());
+    assert!(!claim_receipt(&db, &child).unwrap(), "同一会话不能并发投递");
+    write_input(&mut db, other.id, "reply", 20, "资料已找到", 1, "m").unwrap();
+    message(&db, 20, "response", "资料已整理");
+    assert!(!settle(&db, &top, false).unwrap());
+    assert!(claim_receipt(&db, &child).unwrap());
+    write_input(&mut db, child.id, "receipt", 20, "协助失败", 1, "m").unwrap();
+    message(&db, 20, "response", "核对未完成");
+    assert!(settle(&db, &top, false).unwrap());
+    assert_eq!(reread(&db, top.id).reply.as_deref(), Some("核对未完成"));
+}
+
 /// 总管家派给甲（默认由甲直接答复用户）；甲在受托回合里请乙协助（默认内部协作），乙答复回到甲，
 /// 甲继续工作后交付，上级协作才结束。
 #[test]
