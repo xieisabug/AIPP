@@ -2290,6 +2290,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             conversationKey: conversationId || "",
             composerLabel: conversation ? "当前对话" : "新对话",
             containerRef: scrollContainerRef,
+            inputRef: inputAreaRef,
             resolveMeta: resolveSelectionMeta,
             onDiscussInChat: handleDiscussSelectionInChat,
         });

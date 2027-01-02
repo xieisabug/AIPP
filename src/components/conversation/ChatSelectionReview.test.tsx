@@ -31,11 +31,13 @@ function SelectionHarness({
     withInlineOffice?: boolean;
 }) {
     const containerRef = useRef<HTMLDivElement>(null);
+    const inputRef = useRef<HTMLTextAreaElement>(null);
     const review = useChatSelectionReview({
         enabled: true,
         conversationKey: "conv-1",
         composerLabel: "当前对话",
         containerRef,
+        inputRef,
         resolveMeta: (el) => ({
             messageId: Number(el.dataset.messageId),
             role: el.dataset.messageType === "user" ? "user" : "assistant",
@@ -60,6 +62,7 @@ function SelectionHarness({
                 )}
             </div>
             <div>{review.selectionBar}</div>
+            <textarea ref={inputRef} aria-label="聊天输入框" />
             {review.overlays}
         </ChatSelectionComposerContext.Provider>
     );
@@ -199,6 +202,9 @@ describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
                 expect(highlights.size).toBe(0);
                 expect(screen.queryByLabelText("修改意见")).toBeNull();
                 expect(Boolean(screen.queryByTestId("composer-selection-chip-1"))).toBe(dismiss === "enter");
+                const input = screen.getByLabelText("聊天输入框");
+                if (dismiss === "enter") expect(input).toHaveFocus();
+                else expect(input).not.toHaveFocus();
             }
         } finally {
             vi.unstubAllGlobals();
@@ -238,12 +244,14 @@ describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
         const chip = screen.getByTestId("composer-selection-chip-1");
         expect(chip).toHaveTextContent("建议 1");
         expect(drafts.getSelections("conv-1")).toHaveLength(1);
+        expect(screen.getByLabelText("聊天输入框")).toHaveFocus();
 
         fireEvent.click(screen.getByRole("button", { name: "建议 1" }));
         expect(screen.getByLabelText("修改意见")).toHaveValue("改得更直接一点");
         fireEvent.change(screen.getByLabelText("修改意见"), { target: { value: "改成两句话" } });
         fireEvent.click(screen.getByRole("button", { name: "确定" }));
         expect(drafts.getSelections("conv-1")[0]).toMatchObject({ comment: "改成两句话" });
+        expect(screen.getByLabelText("聊天输入框")).toHaveFocus();
 
         // 再次选区并点击「在 Chat 界面讨论」
         selectTextInNode(textNode, 11, 20);
@@ -288,6 +296,7 @@ describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
         fireEvent.click(screen.getByRole("button", { name: "确定" }));
 
         expect(screen.getByTestId("composer-selection-chip-1")).toHaveTextContent("建议 1 · 季度报告.docx");
+        expect(screen.getByLabelText("聊天输入框")).toHaveFocus();
         expect(drafts.getSelections("conv-1")).toHaveLength(1);
         expect(drafts.getSelections("conv-1")[0]).toMatchObject({
             kind: "office_suggestion",

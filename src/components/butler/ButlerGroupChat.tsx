@@ -364,6 +364,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         conversationKey: draftKey,
         composerLabel: "群聊",
         containerRef: transcriptAreaRef,
+        inputRef,
         resolveMeta: resolveGroupSelectionMeta,
         onDiscussInChat: handleDiscussGroupSelectionInChat,
         disabled: sending || resetting,

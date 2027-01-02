@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ButlerGroupDetail } from "@/data/ButlerGroup";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
@@ -357,6 +358,26 @@ describe("ButlerGroupChat", () => {
         mounted.rerender(view([plugin]));
         expect(within(stop).queryByText("折扇")).toBeNull();
         expect(stop).not.toHaveAttribute("data-custom-visual");
+    });
+
+    it("should return focus to the draft when quoting from the message menu, even for the same message", async () => {
+        const user = userEvent.setup();
+        renderChat();
+        const reply = await screen.findByText("初稿如下");
+        const input = screen.getByLabelText("群聊消息");
+        await user.type(input, "草稿");
+        for (const word of ["甲", "乙"]) {
+            fireEvent.contextMenu(reply, { clientX: 10, clientY: 10 });
+            const quote = await screen.findByRole("menuitem", { name: "引用回复" });
+            expect(input).not.toHaveFocus();
+            await user.click(quote);
+            expect(screen.queryByRole("menu")).toBeNull();
+            expect(screen.getByLabelText("取消引用")).toBeInTheDocument();
+            await waitFor(() => expect(input).toHaveFocus());
+            await user.keyboard(word);
+        }
+        expect(input).toHaveValue("草稿甲乙");
+        expect(api.postButlerGroupMessage).not.toHaveBeenCalled();
     });
 
     it("should run plugin actions beside quote with the member's source and group message identity", async () => {
@@ -1041,6 +1062,7 @@ describe("ButlerGroupChat", () => {
         fireEvent.change(screen.getByLabelText("修改意见"), { target: { value: "也要看上周" } });
         fireEvent.click(toolbar.getByRole("button", { name: "确定" }));
         expect(screen.getByText("建议 1")).toBeInTheDocument();
+        expect(screen.getByLabelText("群聊消息")).toHaveFocus();
         fireEvent.click(screen.getByLabelText("发送"));
         await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledOnce());
         const body = api.postButlerGroupMessage.mock.calls[0][2];

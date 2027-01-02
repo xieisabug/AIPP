@@ -232,7 +232,7 @@ export const OfficeInlineReviewPane: React.FC<OfficeInlineReviewPaneProps> = ({
                         {officeSelectionPreviewText(draftOverlay.rendered.selection)}
                     </pre>
                     <Textarea
-                        autoFocus
+                        autoFocus={draftOverlay.state === "open"}
                         aria-label="调整意见"
                         placeholder="写下这处的调整意见（确定后添加到聊天输入框）"
                         value={draftOverlay.rendered.comment}

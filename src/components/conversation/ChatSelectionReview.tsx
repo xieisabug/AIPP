@@ -564,7 +564,7 @@ export const SelectionSuggestionPopover: React.FC<{
                 {rendered.previewText}
             </pre>
             <Textarea
-                autoFocus
+                autoFocus={state === "open"}
                 aria-label="修改意见"
                 placeholder={allowEmpty ? "可选：补充你对这段文字的问题或说明" : "写下这处的修改意见"}
                 value={rendered.comment}
@@ -663,6 +663,7 @@ export function useChatSelectionReview({
     conversationKey,
     composerLabel,
     containerRef,
+    inputRef,
     resolveMeta,
     onDiscussInChat,
     disabled = false,
@@ -671,6 +672,7 @@ export function useChatSelectionReview({
     conversationKey: string;
     composerLabel: string;
     containerRef: React.RefObject<HTMLElement | null>;
+    inputRef: React.RefObject<{ focus: () => void } | null>;
     resolveMeta: (messageEl: HTMLElement) => ResolvedMessageSelectionMeta | null;
     onDiscussInChat?: (active: ActiveTextSelection) => void;
     disabled?: boolean;
@@ -701,6 +703,7 @@ export function useChatSelectionReview({
     });
 
     const cancelSuggestion = useCallback(() => setSuggestion(null), []);
+    const focusInput = useCallback(() => inputRef.current?.focus(), [inputRef]);
 
     const handleDiscuss = useCallback((active: ActiveTextSelection) => {
         clearSelection();
@@ -719,7 +722,8 @@ export function useChatSelectionReview({
         if (draft.kind !== "chat_quote" && !trimmed) return;
         updateSelection(draft.editingId, trimmed);
         setDraft(null);
-    }, [draft, updateSelection]);
+        focusInput();
+    }, [draft, updateSelection, focusInput]);
 
     const handleCancelDraft = useCallback(() => {
         setDraft(null);
@@ -728,14 +732,15 @@ export function useChatSelectionReview({
     const addOfficeSuggestion = useCallback(
         (item: Omit<InlineOfficeSuggestionItem, "id">) => {
             addSelection(item);
+            focusInput();
             toast.success(`已添加到${composerLabel}输入框`);
         },
-        [addSelection, composerLabel],
+        [addSelection, composerLabel, focusInput],
     );
 
     const composerApi = useMemo<ChatSelectionComposerApi | null>(
-        () => (enabled ? { addOfficeSuggestion, label: composerLabel } : null),
-        [addOfficeSuggestion, composerLabel, enabled],
+        () => (enabled ? { addOfficeSuggestion, label: composerLabel, focus: focusInput } : null),
+        [addOfficeSuggestion, composerLabel, enabled, focusInput],
     );
 
     const selectionBar = items.length > 0 ? (
@@ -761,6 +766,7 @@ export function useChatSelectionReview({
                             onConfirm={(comment) => {
                                 addSelection({ kind: "chat_suggestion", selection: suggestion.active.selection, comment });
                                 setSuggestion(null);
+                                focusInput();
                             }}
                         />
                     )}

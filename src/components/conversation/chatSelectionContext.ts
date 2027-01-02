@@ -8,6 +8,7 @@ import type {
 } from "@/utils/chatSelection";
 
 export interface ChatSelectionComposerApi {
+    focus: () => void;
     /** 将内联 Office 预览中的选区建议添加到当前聊天输入框。 */
     addOfficeSuggestion: (item: Omit<InlineOfficeSuggestionItem, "id">) => void;
     /** 当前会话标识（用于提示发往哪里）。 */
@@ -15,7 +16,7 @@ export interface ChatSelectionComposerApi {
 }
 
 /**
- * 由 ConversationUI 和 ButlerGroupChat 提供，供内联 Office 预览卡片将选区建议直接写入当前输入框。
+ * 由 ConversationUI 和 ButlerGroupChat 提供，供消息引用和内联 Office 建议使用当前会话的输入框。
  */
 export const ChatSelectionComposerContext = createContext<ChatSelectionComposerApi | null>(null);
 

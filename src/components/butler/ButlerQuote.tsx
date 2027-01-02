@@ -7,6 +7,7 @@ import { mcpToolComment } from "@/utils/mcpToolComments";
 import IconButton from "@/components/IconButton";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useMessageActionSurface } from "@/components/message-item/messageActionSurface";
+import { useChatSelectionComposer } from "@/components/conversation/chatSelectionContext";
 
 /** 聊天式引用回复的对象：后台按 kind + id（稳定身份）关联原工作，不靠文字或时间猜测。 */
 export interface ButlerQuoteTarget {
@@ -94,19 +95,31 @@ export function readMessageQuote(message: Message): MessageQuoteLabel | null {
 export function ButlerQuoteButton({ target, variant = "inline" }: { target: ButlerQuoteTarget; variant?: "inline" | "toolbar" }) {
     const state = useButlerQuote();
     const surface = useMessageActionSurface();
+    const composer = useChatSelectionComposer();
     if (!state) return null;
+    const quote = () => {
+        state.setQuote(target);
+        if (surface === "menu" && composer) {
+            // 等右键菜单解除焦点限制。期间若焦点已移到其他控件，就不再抢回。
+            requestAnimationFrame(() => {
+                if (document.activeElement === document.body) composer.focus();
+            });
+        } else {
+            composer?.focus();
+        }
+    };
     // 右键菜单里和其他菜单项一致：图标 + 文字，占满一行。
     if (surface === "menu") {
-        return <DropdownMenuItem className="basis-full" data-aipp-slot="butler-quote-reply" onSelect={() => state.setQuote(target)}>
+        return <DropdownMenuItem className="basis-full" data-aipp-slot="butler-quote-reply" onSelect={quote}>
             <Quote className="h-4 w-4" />引用回复
         </DropdownMenuItem>;
     }
     if (variant === "toolbar") {
         return <IconButton icon={<Quote size={16} className="text-icon" />} title="引用回复"
-            dataAippSlot="butler-quote-reply" onClick={() => state.setQuote(target)} />;
+            dataAippSlot="butler-quote-reply" onClick={quote} />;
     }
     return <button type="button" title="引用回复" aria-label="引用回复" data-aipp-slot="butler-quote-reply"
-        onClick={() => state.setQuote(target)}
+        onClick={quote}
         className="aipp-icon-button inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
         <Quote className="h-3.5 w-3.5" />
     </button>;
