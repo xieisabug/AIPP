@@ -36,10 +36,13 @@
             "artifacts/templates/*/bun.lock",
             "artifacts/templates/react/components.json",
             "artifacts/templates/react/styles/**/*",
-            "artifacts/templates/vue/public/**/*",
-            "assets/syntaxes.bin",
-            "assets/themes.bin"
-        ]
+            "artifacts/templates/vue/public/**/*"
+        ],
+        "windows": {
+            "wix": {
+                "template": "wix/main.wxs"
+            }
+        }
     },
     "productName": "Aipp",
     "mainBinaryName": "Aipp",

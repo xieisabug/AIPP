@@ -151,6 +151,8 @@ jobs:
             contents: write
         steps:
             - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
             - uses: pnpm/action-setup@v6
             - uses: actions/setup-node@v7.2.0
               with:
@@ -177,6 +179,39 @@ jobs:
             - name: Build ARM64 release APK
               run: pnpm exec tauri android build --ci --apk --target aarch64 --split-per-abi
 
+            - name: Check APK contents before signing
+              run: |
+                  apk=src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk
+                  python3 - "$apk" <<'PY'
+                  import sys
+                  from pathlib import PurePosixPath
+                  from zipfile import ZIP_DEFLATED, ZipFile
+
+                  with ZipFile(sys.argv[1]) as apk:
+                      names = apk.namelist()
+                      if len(names) != len(set(names)):
+                          raise SystemExit("Duplicate APK entries")
+                      for name in names:
+                          path = PurePosixPath(name.lower())
+                          if "node_modules" in path.parts or path.name in {
+                              "mapping.txt", "native-debug-symbols.zip", "local.properties",
+                              "keystore.properties", ".env", "id_rsa", "id_ed25519",
+                          } or path.name.startswith(".env.") or path.suffix in {
+                              ".keystore", ".jks", ".p12", ".pfx", ".key", ".pem", ".dbg", ".sym", ".pdb",
+                          }:
+                              raise SystemExit("Unexpected private, debug or development file in APK")
+                      lib = apk.getinfo("lib/arm64-v8a/libaipp_lib.so")
+                      if lib.compress_type != ZIP_DEFLATED:
+                          raise SystemExit("AIPP native library must be compressed")
+                  PY
+                  unzip -p "$apk" lib/arm64-v8a/libaipp_lib.so > "$RUNNER_TEMP/app.so"
+                  readelf -SW "$RUNNER_TEMP/app.so" > "$RUNNER_TEMP/app.sections"
+                  grep -Fq '.dynsym ' "$RUNNER_TEMP/app.sections"
+                  if grep -Eq '\.(symtab |debug_)' "$RUNNER_TEMP/app.sections"; then
+                    echo "::error::Release library still contains static symbols or debug information"
+                    exit 1
+                  fi
+
             - name: Sign and verify APK
               env:
                   ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -188,7 +223,7 @@ jobs:
                   : "${ANDROID_KEYSTORE_BASE64:?Missing Android release keystore}" "${ANDROID_KEY_ALIAS:?Missing signing alias}"
                   : "${ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}" "${ANDROID_KEY_PASSWORD:?Missing key password}"
                   umask 077
-                  keystore="$RUNNER_TEMP/aipp-release.keystore"
+                  keystore="$(mktemp "$RUNNER_TEMP/aipp-signing.XXXXXXXX")"
                   trap 'rm -f "$keystore"' EXIT
                   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
                   tools="$ANDROID_HOME/build-tools/36.0.0"
@@ -199,12 +234,15 @@ jobs:
                       --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
                       --out "$apk" "$RUNNER_TEMP/aligned.apk"
                   "$tools/apksigner" verify --verbose "$apk"
+                  "$tools/zipalign" -c -P 16 4 "$apk"
 
             - name: Upload signed APK to release
               env:
                   GH_TOKEN: ${{ github.token }}
                   RELEASE_TAG: ${{ needs.create-release.outputs.version }}
-              run: gh release upload "$RELEASE_TAG" "AIPP-$RELEASE_TAG-android-arm64.apk" --clobber
+              run: |
+                  test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+                  gh release upload "$RELEASE_TAG" "AIPP-$RELEASE_TAG-android-arm64.apk" --clobber
 
     # 生成并上传 latest.json 文件（带签名）
     generate-latest-json:

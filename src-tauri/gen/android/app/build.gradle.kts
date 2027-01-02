@@ -15,6 +15,12 @@ val tauriProperties = Properties().apply {
 
 android {
     compileSdk = 36
+    ndkVersion = "29.0.14206865"
+    // A local template install can leave dependencies in Tauri's generated assets.
+    androidResources.ignoreAssetsPatterns.add("node_modules")
+    // Compress native libraries for direct APK downloads. Android extracts them at install time.
+    packaging.jniLibs.useLegacyPackaging = providers.gradleProperty("aippCompressNativeLibs")
+        .map { it.toBooleanStrict() }.getOrElse(true)
     namespace = "com.xieisabug.aipp"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -30,14 +36,10 @@ android {
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
-            packaging {                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
-                jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
-            }
         }
         getByName("release") {
             isMinifyEnabled = true
+            ndk.debugSymbolLevel = "FULL"
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
@@ -51,6 +53,13 @@ android {
     }
     buildFeatures {
         buildConfig = true
+    }
+}
+
+// android.packaging is shared by every build type, even inside a debug block.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")
     }
 }
 

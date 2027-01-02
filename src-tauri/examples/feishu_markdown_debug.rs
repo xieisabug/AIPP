@@ -28,7 +28,7 @@ fn main() {
             "--payload" => payload_mode = true,
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: cargo run --manifest-path src-tauri\\Cargo.toml --bin feishu_markdown_debug -- [--blocks|--payload] [markdown-file]\n\
+                    "Usage: cargo run --manifest-path src-tauri\\Cargo.toml --example feishu_markdown_debug -- [--blocks|--payload] [markdown-file]\n\
                      If no markdown file is provided, markdown is read from stdin."
                 );
                 return;

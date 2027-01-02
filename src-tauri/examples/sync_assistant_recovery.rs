@@ -1,3 +1,4 @@
+//! Offline recovery tool. Build separately with Cargo, outside the desktop installer.
 use std::path::Path;
 
 fn main() {

@@ -119,9 +119,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - 如果发现已经有别的编译在占用默认编译位置，不要改去别处编译，直接等待占用结束后再继续。
 - 不要随意运行 `cargo fmt` 或做与当前任务无关的批量格式化。只有在用户明确要求，或为修复当前改动直接导致的格式/编译问题而必须时，才进行最小范围的格式化，避免 diff 混入无关改动。
 
-- If you add a standalone Rust binary under `src-tauri/src/bin/` (for example, a debug/preview CLI), keep `src-tauri/Cargo.toml` aligned with `default-run = "Aipp"`.
-- Otherwise `cargo run` becomes ambiguous once multiple binaries exist, which breaks the default Tauri dev flow with errors like: `cargo run could not determine which binary to run`.
-- Run auxiliary CLIs explicitly with `--bin`, for example: `cargo run --manifest-path src-tauri/Cargo.toml --bin feishu_markdown_debug -- --help`.
+- 调试、恢复等独立维护命令放在 `src-tauri/examples/`，用 `cargo run --manifest-path src-tauri/Cargo.toml --example feishu_markdown_debug -- --help` 等命令单独运行。Tauri 会将 `src/bin/` 下的额外可执行文件一起打入桌面安装包。保留 `default-run = "Aipp"`。
+- Windows MSI 用 `src-tauri/wix/main.wxs`。升级 Tauri CLI 时对照上游默认模板同步改动，保留 Media 的高压缩设置。语法高亮资源已编进程序，不再作为外置资源分发。
 
 ## Key Development Patterns
 

@@ -7,6 +7,10 @@ fn main() {
     // embed-resource 产出的 Windows COFF .lib 传给 Android 链接器，导致
     // "unknown file type" 链接失败。这里必须按目标平台（CARGO_CFG_TARGET_OS）判断。
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "android" {
+        // Match tombstones to the exact library before looking up source lines.
+        println!("cargo:rustc-link-arg-cdylib=-Wl,--build-id=sha1");
+    }
     if target_os == "macos" {
         let source = "src/conversation_notification/macos.m";
         println!("cargo:rerun-if-changed={source}");

@@ -28,6 +28,14 @@
 
 ### Android 发布包
 
+Android ARM64 链接时生成 Build ID，Gradle 用 `FULL` 分离已有符号。调试版在 `androidComponents` 的 debug 变体中保留符号，勿将 `keepDebugSymbols` 写进全局 packaging。
+
+APK 默认压缩原生库，Android 安装时需额外解压。对照测试直接加载时可单次传入 `-PaippCompressNativeLibs=false` 或为 Tauri 设置 `ORG_GRADLE_PROJECT_aippCompressNativeLibs=false`。正式发布检查要求 APK 内原生库已压缩并移除静态符号。
+
+Android 发布任务只上传签名 APK。符号和 R8 映射不上传到 Release 或 Actions 构件。GitHub 托管的构建机在任务结束后不会把这些文件留到本机，重新编译同一提交也不能保证匹配。
+
+本机构建需要源码行号时，单次设置 `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`。在下次构建覆盖前，将 `src-tauri/gen/android/app/build/outputs/` 下的 `native-debug-symbols/arm64Release/native-debug-symbols.zip` 和 `mapping/arm64Release/mapping.txt` 与同次 APK 一起按版本留存到构建目录外。排查时核对 Build ID，原生崩溃使用 `ndk-stack -sym native-debug-symbols.zip -dump tombstone.txt`，Java/Kotlin 混淆堆栈使用 `retrace mapping.txt stacktrace.txt`。
+
 GitHub Actions 的 Release 工作流为 ARM64 手机生成 `AIPP-<tag>-android-arm64.apk`。APK 使用 release 配置构建，经签名验证后上传到同一份 GitHub Release 草稿。发布前需要在仓库的 Settings → Secrets and variables → Actions 中配置：
 
 | Repository secret | 内容 |
