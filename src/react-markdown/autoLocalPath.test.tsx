@@ -29,17 +29,14 @@ vi.mock("@/components/RustCodeBlock", () => ({
 }));
 vi.mock("@/components/common/LazyImage", () => ({ default: () => null }));
 
-function ChatMarkdown({
-    text,
-    conversationId = 12,
-    isStreaming = false,
-    disableMarkdownSyntax = false,
-}: {
+function ChatMarkdown(props: {
     text: string;
     conversationId?: number;
     isStreaming?: boolean;
     disableMarkdownSyntax?: boolean;
 }) {
+    const { text, isStreaming = false, disableMarkdownSyntax = false } = props;
+    const conversationId = "conversationId" in props ? props.conversationId : 12;
     const config = useMarkdownConfig({ conversationId, disableMarkdownSyntax });
     return (
         <UnifiedMarkdown
@@ -231,6 +228,7 @@ describe("AutoLocalPathLink rendering", () => {
     beforeEach(() => {
         mockIsMobile = false;
         vi.clearAllMocks();
+        vi.mocked(invoke).mockReset();
         resetLocalPathInspectorCache();
     });
 
@@ -406,12 +404,14 @@ describe("AutoLocalPathLink rendering", () => {
 
         // 后端抛错或返回非对象时也安全降级，不报错不生成链接
         resetLocalPathInspectorCache();
+        vi.mocked(invoke).mockClear();
         vi.mocked(invoke).mockRejectedValueOnce(new Error("ipc unavailable"));
         const { unmount: unmountErr } = render(<ChatMarkdown text="见 `E:\work\err.md`" />);
         await waitFor(() => expect(invoke).toHaveBeenCalled());
         expect(screen.queryByRole("link")).toBeNull();
         unmountErr();
 
+        vi.mocked(invoke).mockClear();
         vi.mocked(invoke).mockResolvedValueOnce("unexpected-string");
         render(<ChatMarkdown text="见 `E:\work\str.md`" />);
         await waitFor(() => expect(invoke).toHaveBeenCalled());

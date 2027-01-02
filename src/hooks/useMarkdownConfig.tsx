@@ -21,6 +21,15 @@ import { resolveCodeBlockMeta } from "@/react-markdown/remarkCodeBlockMeta";
 import { useMarkdownRegistrySnapshot } from "@/services/markdownRegistry";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 
+type ChatMarkdownComponents = Components & {
+    autolocalpath?: React.FC<React.PropsWithChildren<{
+        "data-path"?: string;
+        "data-relative"?: string;
+        dataPath?: string;
+        dataRelative?: string;
+    }>>;
+};
+
 interface UseMarkdownConfigOptions {
     conversationId?: number;
     scrollTables?: boolean | "chat";
@@ -96,7 +105,7 @@ export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, co
     }, [registeredMarkdownTags]);
 
     const markdownComponents = useMemo(
-        (): Components => ({
+        (): ChatMarkdownComponents => ({
             ...MARKDOWN_COMPONENTS_BASE,
             ...pluginMarkdownComponents,
             ...(disableMarkdownSyntax
@@ -171,7 +180,7 @@ export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, co
                     </code>
                 );
             },
-            autolocalpath: ({ children, ...props }: any) => {
+            autolocalpath: ({ children, ...props }) => {
                 if (isMobilePlatform || disableMarkdownSyntax) {
                     return <>{children}</>;
                 }
