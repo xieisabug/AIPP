@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ComponentProps } from "react";
+import { createContext, lazy, Suspense, useState, type ComponentProps } from "react";
 import type { ExtraProps } from "react-markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
@@ -10,6 +10,7 @@ import {
     FileSpreadsheet,
     FileText,
     Film,
+    Folder,
     FolderGit2,
     Globe,
     Hash,
@@ -28,8 +29,13 @@ import { CompactDialogHeader, Dialog, DialogContent, DialogTrigger } from "@/com
 const ChatTextFilePreview = lazy(() => import("./ChatTextFilePreview"));
 const ChatBinaryFilePreview = lazy(() => import("../file-preview/ChatBinaryFilePreview"));
 
+/** 标记当前是否已处于链接内部，避免行内代码自动路径识别产生嵌套 `<a>`。 */
+export const InsideLinkContext = createContext(false);
+
 export function iconForFile(file: LocalFileLink) {
     switch (file.kind) {
+        case "directory":
+            return Folder;
         case "office":
             return file.extension === "xlsx" ? FileSpreadsheet : file.extension === "pptx" ? Presentation : FileText;
         case "table":
@@ -76,7 +82,13 @@ function iconForLink(href: string) {
     return Globe;
 }
 
-type MarkdownLinkProps = ComponentProps<"a"> & ExtraProps & { conversationId?: number; enableLocalFileLinks?: boolean; appearance?: "inline" | "attachment" };
+type MarkdownLinkProps = ComponentProps<"a"> & ExtraProps & {
+    conversationId?: number;
+    enableLocalFileLinks?: boolean;
+    appearance?: "inline" | "attachment";
+    /** 由后端存在性检查确认的目标类型（覆盖无尾斜杠文件夹的默认判断）。 */
+    resolvedKind?: "file" | "directory";
+};
 
 export function MarkdownLink({
     node: _node,
@@ -86,9 +98,14 @@ export function MarkdownLink({
     conversationId,
     enableLocalFileLinks = true,
     appearance = "inline",
+    resolvedKind,
     ...props
 }: MarkdownLinkProps) {
-    const localFile = enableLocalFileLinks ? parseLocalFileLink(href) : null;
+    const parsedLocalFile = enableLocalFileLinks ? parseLocalFileLink(href) : null;
+    const localFile: LocalFileLink | null =
+        parsedLocalFile && resolvedKind === "directory"
+            ? { kind: "directory", path: parsedLocalFile.path, title: parsedLocalFile.title }
+            : parsedLocalFile;
     const [previewOpen, setPreviewOpen] = useState(false);
     const Icon = localFile ? iconForFile(localFile) : href ? iconForLink(href) : null;
     const handleFileAction = async (action: "open" | "open_externally" | "reveal" | "copy_path") => {
@@ -97,7 +114,7 @@ export function MarkdownLink({
         try {
             if (action === "copy_path") {
                 await writeText(await invoke<string>("resolve_chat_file_path", args));
-                toast.success("已复制文件地址");
+                toast.success(localFile.kind === "directory" ? "已复制文件夹地址" : "已复制文件地址");
             } else if (localFile.kind === "office") {
                 const relayToken = await invoke<string | null>("handle_office_file_link", {
                     ...args, action: action === "open" ? "preview" : action,
@@ -111,7 +128,7 @@ export function MarkdownLink({
                         conversationId,
                     });
                 }
-            } else if (action === "open_externally") {
+            } else if (action === "open_externally" || (action === "open" && localFile.kind === "directory")) {
                 await openPath(await invoke<string>("resolve_chat_file_path", args));
             } else if (action === "reveal" || localFile.kind === "reveal") {
                 await invoke("reveal_chat_file", args);
@@ -137,22 +154,35 @@ export function MarkdownLink({
                 }
             }}
         >
-            {appearance === "inline" && Icon && <Icon aria-hidden="true" className="me-[0.25em] inline-block size-[0.9em] align-[-0.1em]" />}
-            {children}
+            <InsideLinkContext.Provider value={true}>
+                {appearance === "inline" && Icon && <Icon aria-hidden="true" className="me-[0.25em] inline-block size-[0.9em] align-[-0.1em]" />}
+                {children}
+            </InsideLinkContext.Provider>
         </a>
     );
     if (!localFile) return link;
-    const hasPreviewDialog = localFile.kind !== "office" && localFile.kind !== "reveal";
+    const isDirectory = localFile.kind === "directory";
+    const hasPreviewDialog = localFile.kind !== "office" && localFile.kind !== "reveal" && !isDirectory;
     const fileMenu = (
         <ContextMenu>
             <ContextMenuTrigger asChild>
                 {hasPreviewDialog ? <DialogTrigger asChild>{link}</DialogTrigger> : link}
             </ContextMenuTrigger>
             <ContextMenuContent>
-                <ContextMenuItem onSelect={() => void handleFileAction("open")}>打开</ContextMenuItem>
-                <ContextMenuItem onSelect={() => void handleFileAction("open_externally")}>使用外部程序打开</ContextMenuItem>
-                <ContextMenuItem onSelect={() => void handleFileAction("reveal")}>打开所在文件夹</ContextMenuItem>
-                <ContextMenuItem onSelect={() => void handleFileAction("copy_path")}>复制文件地址</ContextMenuItem>
+                {isDirectory ? (
+                    <>
+                        <ContextMenuItem onSelect={() => void handleFileAction("open")}>打开文件夹</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => void handleFileAction("reveal")}>在上一级目录中显示</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => void handleFileAction("copy_path")}>复制文件夹地址</ContextMenuItem>
+                    </>
+                ) : (
+                    <>
+                        <ContextMenuItem onSelect={() => void handleFileAction("open")}>打开</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => void handleFileAction("open_externally")}>使用外部程序打开</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => void handleFileAction("reveal")}>打开所在文件夹</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => void handleFileAction("copy_path")}>复制文件地址</ContextMenuItem>
+                    </>
+                )}
             </ContextMenuContent>
         </ContextMenu>
     );

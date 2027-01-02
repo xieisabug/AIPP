@@ -51,6 +51,7 @@ export const BASE_SANITIZE_SCHEMA = {
         // 允许自定义 Tips 组件标签
         "tipscomponent",
         "inlineimage",
+        "autolocalpath",
     ],
     attributes: {
         ...(defaultSchema.attributes || {}),
@@ -89,6 +90,7 @@ export const BASE_SANITIZE_SCHEMA = {
             "dataAlt",
             "className",
         ],
+        autolocalpath: ["data-path", "data-relative", "dataPath", "dataRelative"],
         pre: [
             ...(defaultSchema.attributes?.pre || []),
             "data-language",

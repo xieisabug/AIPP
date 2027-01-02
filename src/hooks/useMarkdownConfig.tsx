@@ -2,8 +2,11 @@ import { createContext, useContext, useMemo, useCallback } from "react";
 import React from "react";
 import { Components } from "react-markdown";
 import { MarkdownLink } from "@/components/conversation/MarkdownLink";
+import { AutoLocalPathLink } from "@/components/conversation/AutoLocalPathLink";
 import ChatMarkdownTable from "@/components/conversation/ChatMarkdownTable";
 import { rehypeLocalFileLinks } from "@/react-markdown/localFileLink";
+import { extractLocalPathFromInlineCode } from "@/react-markdown/localPathDetection";
+import remarkAutoLocalPaths from "@/react-markdown/remarkAutoLocalPaths";
 import rehypeRaw from "rehype-raw";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize from "rehype-sanitize";
@@ -35,6 +38,21 @@ export const MarkdownStreamingContext = createContext(false);
 function StreamingAwareCodeBlock(props: Omit<React.ComponentProps<typeof CodeBlock>, "isStreaming">) {
     const isStreaming = useContext(MarkdownStreamingContext);
     return <CodeBlock {...props} isStreaming={isStreaming} />;
+}
+
+function extractPlainText(children: React.ReactNode): string | null {
+    if (typeof children === "string") return children;
+    if (Array.isArray(children) && children.every((child) => typeof child === "string")) {
+        return children.join("");
+    }
+    return null;
+}
+
+function StreamingAwareAutoLocalPath(
+    props: Omit<React.ComponentProps<typeof AutoLocalPathLink>, "isStreaming">,
+) {
+    const isStreaming = useContext(MarkdownStreamingContext);
+    return <AutoLocalPathLink {...props} isStreaming={isStreaming} />;
 }
 
 function extractMarkdownAttributes(props: Record<string, unknown>): Record<string, string> {
@@ -116,18 +134,65 @@ export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, co
                     );
                 }
 
-                return isBlock ? (
-                    <StreamingAwareCodeBlock
-                        language={language}
-                        meta={meta}
-                        onCodeRun={onCodeRun || (() => { })}
-                    >
-                        {String(children).replace(/\n$/, "")}
-                    </StreamingAwareCodeBlock>
-                ) : (
+                if (isBlock) {
+                    return (
+                        <StreamingAwareCodeBlock
+                            language={language}
+                            meta={meta}
+                            onCodeRun={onCodeRun || (() => { })}
+                        >
+                            {String(children).replace(/\n$/, "")}
+                        </StreamingAwareCodeBlock>
+                    );
+                }
+
+                if (!isMobilePlatform) {
+                    const plainText = extractPlainText(children);
+                    const detected = plainText ? extractLocalPathFromInlineCode(plainText) : null;
+                    if (detected) {
+                        return (
+                            <StreamingAwareAutoLocalPath
+                                path={detected.path}
+                                isRelative={detected.isRelative}
+                                conversationId={conversationId}
+                                variant="inline-code"
+                                className={className}
+                                rawTitle={detected.raw}
+                            >
+                                {children}
+                            </StreamingAwareAutoLocalPath>
+                        );
+                    }
+                }
+
+                return (
                     <code className={className} style={{ overflow: "auto" }}>
                         {children}
                     </code>
+                );
+            },
+            autolocalpath: ({ children, ...props }: any) => {
+                if (isMobilePlatform || disableMarkdownSyntax) {
+                    return <>{children}</>;
+                }
+                const path = typeof props["data-path"] === "string"
+                    ? props["data-path"]
+                    : typeof props.dataPath === "string"
+                        ? props.dataPath
+                        : "";
+                if (!path) return <>{children}</>;
+                const isRelative = (props["data-relative"] ?? props.dataRelative) === "true";
+                const rawText = extractPlainText(children) ?? path;
+                return (
+                    <StreamingAwareAutoLocalPath
+                        path={path}
+                        isRelative={isRelative}
+                        conversationId={conversationId}
+                        variant="text"
+                        rawTitle={rawText}
+                    >
+                        {children}
+                    </StreamingAwareAutoLocalPath>
                 );
             },
             a: (props) => <MarkdownLink {...props} enableLocalFileLinks={!isMobilePlatform} conversationId={conversationId} />,
@@ -161,8 +226,10 @@ export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, co
                 REMARK_PLUGINS.find((plugin) => plugin.name === "remarkCustomCompenent") || REMARK_PLUGINS[3],
             ].filter(Boolean);
         }
-        return REMARK_PLUGINS;
-    }, [disableMarkdownSyntax]);
+        return isMobilePlatform
+            ? REMARK_PLUGINS
+            : [...REMARK_PLUGINS, remarkAutoLocalPaths];
+    }, [disableMarkdownSyntax, isMobilePlatform]);
 
     const rehypePlugins = useMemo(() => {
         const sanitizeSchema = buildSanitizeSchema(

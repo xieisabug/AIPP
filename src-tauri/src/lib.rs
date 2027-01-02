@@ -1874,6 +1874,8 @@ pub fn run() {
             #[cfg(desktop)]
             crate::api::chat_file_preview::resolve_chat_file_path,
             #[cfg(desktop)]
+            crate::api::chat_file_preview::inspect_chat_file_paths,
+            #[cfg(desktop)]
             crate::mcp::builtin_mcp::interaction::prepare_chat_text_file_preview,
             open_office_file_externally,
             register_office_selection_ref,

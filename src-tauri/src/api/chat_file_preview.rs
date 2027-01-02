@@ -13,7 +13,59 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-use super::agent_workspace_api::{chat_file_link_path, resolve_chat_file_link};
+use super::agent_workspace_api::{
+    chat_file_link_path, expand_tilde_chat_path, resolve_chat_file_link,
+    resolve_chat_link_workspace_dir,
+};
+
+const MAX_INSPECT_CHAT_PATHS: usize = 64;
+
+fn inspect_path_status(path: &std::path::Path) -> &'static str {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => "directory",
+        Ok(meta) if meta.is_file() => "file",
+        _ => "missing",
+    }
+}
+
+fn inspect_paths_with_workspace<F>(
+    paths: Vec<String>,
+    mut resolve_workspace: F,
+) -> HashMap<String, String>
+where
+    F: FnMut() -> Option<std::path::PathBuf>,
+{
+    let mut results = HashMap::new();
+    let mut workspace_dir: Option<Option<std::path::PathBuf>> = None;
+
+    for raw_path in paths {
+        if results.len() >= MAX_INSPECT_CHAT_PATHS {
+            break;
+        }
+        if results.contains_key(&raw_path) {
+            continue;
+        }
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            results.insert(raw_path, "missing".to_string());
+            continue;
+        }
+        let mut candidate = expand_tilde_chat_path(trimmed);
+        if !candidate.is_absolute() {
+            let base = workspace_dir.get_or_insert_with(&mut resolve_workspace);
+            match base {
+                Some(dir) => candidate = dir.join(candidate),
+                None => {
+                    results.insert(raw_path, "missing".to_string());
+                    continue;
+                }
+            }
+        }
+        let status = inspect_path_status(&candidate);
+        results.insert(raw_path, status.to_string());
+    }
+    results
+}
 
 struct OpenFile {
     owner: String,
@@ -130,6 +182,21 @@ pub async fn reveal_chat_file(
     })
     .await
     .map_err(|e| format!("定位文件失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn inspect_chat_file_paths(
+    app: AppHandle,
+    paths: Vec<String>,
+    conversation_id: Option<i64>,
+) -> Result<HashMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(inspect_paths_with_workspace(paths, || {
+            resolve_chat_link_workspace_dir(&app, conversation_id)
+        }))
+    })
+    .await
+    .map_err(|e| format!("检查本地路径失败：{e}"))?
 }
 
 pub fn serve<R: tauri::Runtime>(

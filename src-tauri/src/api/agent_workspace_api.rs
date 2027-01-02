@@ -259,12 +259,35 @@ pub(super) fn resolve_conversation_working_directory(
 }
 
 #[cfg(desktop)]
+pub(super) fn expand_tilde_chat_path(path: &str) -> PathBuf {
+    if path == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(path)
+}
+
+#[cfg(desktop)]
+pub(super) fn resolve_chat_link_workspace_dir(
+    app: &tauri::AppHandle,
+    conversation_id: Option<i64>,
+) -> Option<PathBuf> {
+    let id = conversation_id?;
+    resolve_conversation_working_directory(app, id, None).ok()
+}
+
+#[cfg(desktop)]
 pub(super) fn chat_file_link_path(
     app: &tauri::AppHandle,
     path: &str,
     conversation_id: Option<i64>,
 ) -> Result<PathBuf, String> {
-    let mut candidate = PathBuf::from(path);
+    let mut candidate = expand_tilde_chat_path(path);
     if !candidate.is_absolute() {
         let id = conversation_id.ok_or_else(|| format!("缺少会话工作目录，无法定位相对路径：{path}"))?;
         candidate = resolve_conversation_working_directory(app, id, None)?.join(candidate);

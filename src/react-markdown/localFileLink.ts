@@ -30,12 +30,12 @@ export function parseLocalFileLink(href?: string) {
     if (path.startsWith("//") || /[\u0000-\u001f]/.test(path)) return null;
     // file:///C:/... 在 URL 中有前导斜线，原生 Windows 路径没有。
     path = path.replace(/^\/([a-z]:\/)/i, "$1");
-    // Agent 回复常用 path:line[:column] 引用源码。
-    path = path.replace(/(\.[a-z\d]+):\d+(?::\d+)?$/i, "$1");
+    // Agent 回复常用 path:line[:column] 或 path:start-end 引用源码。
+    path = path.replace(/(\.[a-z\d]+):\d+(?::\d+|-\d+)?$/i, "$1");
     if (/^[a-z][a-z\d+.-]*:/i.test(path) && !/^[a-z]:\//i.test(path)) return null;
     if (!path) return null;
     const title = path.replace(/\/$/, "").split("/").pop() || path;
-    if (path.endsWith("/")) return { kind: "reveal" as const, path, title };
+    if (path.endsWith("/")) return { kind: "directory" as const, path, title };
     const extension = /\.([^.]+)$/.exec(title)?.[1].toLowerCase();
     if (isModernOfficeExtension(extension)) return { kind: "office" as const, path, title, extension };
     if (extension === "csv" || extension === "tsv") return { kind: "table" as const, path, title, extension };
@@ -57,13 +57,18 @@ export function parseLocalFileLink(href?: string) {
 
 export type LocalFileLink = NonNullable<ReturnType<typeof parseLocalFileLink>>;
 
+/** 把已归一化的本地路径按段编码，供 MarkdownLink 与 rehypeSanitize 安全透传。 */
+export function encodeLocalFileHref(path: string): string {
+    return path.replace(/\\/g, "/").split("/").map(encodeURIComponent).join("/");
+}
+
 /** 在清理 HTML 之前把支持预览的本地链接写成普通路径，沿用现有协议白名单。 */
 export function rehypeLocalFileLinks() {
     return (tree: Root) => {
         visit(tree, "element", (node) => {
             if (node.tagName !== "a" || typeof node.properties.href !== "string") return;
             const link = parseLocalFileLink(node.properties.href);
-            if (link) node.properties.href = link.path.split("/").map(encodeURIComponent).join("/");
+            if (link) node.properties.href = encodeLocalFileHref(link.path);
         });
     };
 }
