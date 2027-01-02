@@ -25,7 +25,7 @@ pub const MAX_BODY_CHARS: usize = 20_000;
 const RELAY_REVIEW_INTERVAL: i64 = 10;
 /// 用户要求成员讨论时最多进行的轮数。
 pub const MAX_DISCUSSION_ROUNDS: i64 = 5;
-/// 单次投递给成员的群消息上限；更早的消息只保留数量说明。
+/// 先为待处理要求预留空间，其余预算用于最近的群聊背景。
 const INPUT_MESSAGE_LIMIT: usize = 80;
 const INPUT_CHAR_LIMIT: usize = 60_000;
 const INPUT_PER_MESSAGE_CHARS: usize = 20_000;
@@ -213,6 +213,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     install_sync_schema(conn)?;
     super::butler_group_reactions::schema(conn)?;
     conn.execute_batch(include_str!("group_apps.sql"))?;
+    if !table_exists(conn, "butler_group_input_gap")? {
+        // 只恢复仍排队、被同一成员一次输入跨过且从未进入实际输入的用户要求。
+        // 旧记录缺乏明确边界、已确认、已结束或重置时都不重放。
+        conn.execute_batch("CREATE TABLE butler_group_input_gap (
+            member_id INTEGER NOT NULL REFERENCES butler_chat_group_member(id) ON DELETE CASCADE,
+            message_id INTEGER NOT NULL REFERENCES butler_chat_group_message(id) ON DELETE CASCADE,
+            PRIMARY KEY(member_id,message_id)
+        );
+        INSERT OR IGNORE INTO butler_group_input_gap(member_id,message_id)
+        SELECT m.id,p.id FROM butler_chat_group_turn q
+        JOIN butler_chat_group_member m ON m.id=q.member_id AND m.active=1
+        JOIN butler_chat_group_message p ON p.group_id=q.group_id AND p.seq=q.trigger_seq
+        WHERE q.state='queued' AND q.depth=0 AND q.round=1 AND q.interjection_of IS NULL
+          AND p.kind='message' AND p.sender_member IS NULL AND p.seq>m.joined_after AND p.seq<=m.delivered_through
+          AND EXISTS(SELECT 1 FROM butler_chat_group_turn t JOIN group_app_input i ON i.turn_id=t.id
+              JOIN butler_chat_group_message earlier ON earlier.id=i.message_id
+              WHERE t.member_id=m.id AND t.input_message_id IS NOT NULL AND earlier.seq<p.seq AND t.input_through>=p.seq)
+          AND NOT EXISTS(SELECT 1 FROM group_app_input i JOIN butler_chat_group_turn t ON t.id=i.turn_id
+              WHERE t.member_id=m.id AND i.message_id=p.id)
+          AND NOT EXISTS(SELECT 1 FROM group_app_receipt r
+              WHERE r.message_id=p.id AND r.assistant_id=m.assistant_id AND r.confirmed=1)")?;
+    }
     if !table_exists(conn, "butler_group_event")? {
         return Ok(());
     }
@@ -738,6 +760,15 @@ pub(crate) fn cancel_member_turns(tx: &Connection, member_id: i64, reason: &str)
     Ok(running)
 }
 
+/// 只在单人移出或重开前记录该成员尚未结束的讨论。整群重置和历史同步不触发续轮。
+fn pending_member_discussions(tx: &Connection, group: i64, assistant: i64) -> Result<Vec<Turn>> {
+    collect(tx, &format!("SELECT {TURN_COLUMNS} FROM butler_chat_group_turn
+        WHERE group_id=?1 AND depth=0 AND round<rounds AND state IN ('queued','running')
+          AND member_id IN (SELECT id FROM butler_chat_group_member
+              WHERE group_id=?1 AND assistant_id=?2 AND active=1)"),
+        params![group, assistant], turn_row)
+}
+
 /// 移出成员：撤销后续投递，返回仍在进行、需要打断的回复。
 pub fn remove_member(conn: &mut Connection, group: i64, member_id: i64, reason: &str) -> Result<(Member, Vec<Turn>)> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -746,9 +777,13 @@ pub fn remove_member(conn: &mut Connection, group: i64, member_id: i64, reason: 
     if !m.active {
         return Ok((m, Vec::new()));
     }
+    let discussions = pending_member_discussions(&tx, group, m.assistant_id)?;
     tx.execute("UPDATE butler_chat_group_member SET active=0 WHERE id=?1", [member_id])?;
     let running = cancel_member_turns(&tx, member_id, "成员已移出群聊")?;
     notice(&tx, group, "notice", reason)?;
+    for t in discussions {
+        advance_discussion(&tx, &t)?;
+    }
     let result = member(&tx, member_id)?;
     tx.commit()?;
     Ok((result, running))
@@ -767,7 +802,11 @@ pub struct ResetMemberContext {
 /// `delivered_through` 对齐当前群最新消息（后续新发言从新上下文开始）。
 pub fn reset_member_context(conn: &mut Connection, group: i64, assistant_id: i64) -> Result<ResetMemberContext> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let discussions = pending_member_discussions(&tx, group, assistant_id)?;
     let result = reset_member_in_transaction(&tx, group, assistant_id)?;
+    for t in discussions {
+        advance_discussion(&tx, &t)?;
+    }
     tx.commit()?;
     Ok(result)
 }
@@ -1063,7 +1102,12 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
         tx.commit()?;
         return Ok(Start::Skipped);
     }
-    if !confirmed && m.delivered_through >= t.trigger_seq {
+    let covered = m.delivered_through >= t.trigger_seq;
+    let deferred = covered && tx.query_row("SELECT EXISTS(
+        SELECT 1 FROM butler_group_input_gap g JOIN butler_chat_group_message p ON p.id=g.message_id
+        WHERE g.member_id=?1 AND p.group_id=?2 AND p.seq=?3)",
+        params![m.id, t.group_id, t.trigger_seq], |row| row.get::<_, bool>(0))?;
+    if !confirmed && covered && !deferred {
         skip(&tx, "skipped")?;
         tx.commit()?;
         return Ok(Start::Skipped);
@@ -1084,10 +1128,18 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
     let room = get(&tx, t.group_id)?;
     let mut delta = messages_between(&tx, room.id, m.delivered_through.max(m.joined_after), room.seq)?
         .into_iter().filter(|message| message.sender_member != Some(m.id)).collect::<Vec<_>>();
-    // A member may have answered another thread while waiting. Replay the authorized
-    // handoff so that its original sender, task and instructions remain visible.
-    if confirmed && m.delivered_through >= t.trigger_seq {
-        delta.insert(0, message(&tx, room.id, t.trigger_seq)?);
+    // 只补本成员仍在排队的要求，不能把别人的任务、旧会话或暂停审核的接力重新投递。
+    let mut priority = pending_inputs(&tx, &m)?;
+    priority.insert(t.trigger_seq);
+    if priority.first().is_some_and(|seq| *seq <= m.delivered_through) {
+        let mut missed = Vec::new();
+        for &seq in priority.range(..=m.delivered_through) {
+            if seq > m.joined_after {
+                missed.push(message(&tx, room.id, seq)?);
+            }
+        }
+        missed.append(&mut delta);
+        delta = missed;
     }
     if delta.is_empty() {
         skip(&tx, "skipped")?;
@@ -1096,13 +1148,19 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
     }
     let interjected_after: Option<i64> = tx.query_row("SELECT p.input_through FROM butler_chat_group_turn t
         LEFT JOIN butler_chat_group_turn p ON p.id=t.interjection_of WHERE t.id=?1", [id], |r| r.get(0))?;
-    let (mut input, attachment_ids, included) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after, interjected_after)?;
+    let mut batch = format_input(&tx, &room, &delta, t.trigger_seq,
+        background_through, m.joined_after, interjected_after, &priority)?;
     if interjected_after.is_some() {
-        input.insert_str(0, "上一段执行尚未向群里交付。请接着已有结果处理原任务。如果有操作被中断，先核对实际结果，避免重复执行。\n\n");
+        batch.text.insert_str(0, CONTINUATION_PREFIX);
     }
     tx.execute("UPDATE butler_chat_group_turn SET state='running', input_through=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-        params![id, room.seq])?;
-    super::group_apps::remember_input(&tx,id,room.id,&included,0)?;
+        params![id, batch.cutoff.unwrap_or(room.seq)])?;
+    if batch.cutoff.is_some() {
+        // 这次接续装不下所有插话。等本批执行结束再接下一批，避免发起后立刻打断自己。
+        let last = delta.iter().rev().find(|p| p.from_user()).context("缺少下一批用户插话")?;
+        interjection::enqueue_continuation(&tx, &t, last.seq)?;
+    }
+    remember_delivery(&tx, &m, id, &batch, 0)?;
     let started = turn(&tx, id)?;
     let peers = if t.depth == 0 {
         collect(&tx, "SELECT m.name FROM butler_chat_group_turn o JOIN butler_chat_group_member m ON m.id=o.member_id
@@ -1112,7 +1170,7 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
         Vec::new()
     };
     tx.commit()?;
-    Ok(Start::Run { turn: started, member: m, group: room, input, attachment_ids, peers })
+    Ok(Start::Run { turn: started, member: m, group: room, input: batch.text, attachment_ids: batch.files, peers })
 }
 
 /// 写入本地执行记录。原生会话此时可能还没启动，读取位置须等实际输出确认。
@@ -1203,6 +1261,15 @@ pub enum Outcome {
 fn confirm_delivery(conn: &Connection, t: &Turn) -> Result<()> {
     if let (Some(_), Some(through)) = (t.input_message_id, t.input_through) {
         super::group_apps::confirm_input(conn,t.id)?;
+        conn.execute("DELETE FROM butler_group_input_gap WHERE member_id=?1 AND message_id IN
+            (SELECT message_id FROM group_app_input WHERE turn_id=?2)", params![t.member_id, t.id])?;
+        // 同一批已送达的点名立即合并，避免空转一轮。等待审核或用户确认的分支保持独立。
+        conn.execute("UPDATE butler_chat_group_turn SET state='skipped',updated_at=?3
+            WHERE member_id=?1 AND state='queued' AND depth>0 AND relay_review_pending=0
+              AND relay_confirmation_seq IS NULL AND relay_confirmed=0 AND interjection_of IS NULL
+              AND trigger_seq IN (SELECT p.seq FROM group_app_input i
+                  JOIN butler_chat_group_message p ON p.id=i.message_id WHERE i.turn_id=?2)",
+            params![t.member_id, t.id, now()])?;
         conn.execute("UPDATE butler_chat_group_turn SET reaction_feedback=json_object('delivered',reaction_feedback->'$.pending')
             WHERE id=?1 AND json_type(reaction_feedback,'$.pending')='array'", [t.id])?;
         conn.execute("UPDATE butler_chat_group_member SET delivered_through=max(delivered_through,?2) WHERE id=?1",
@@ -1313,6 +1380,12 @@ fn discussion_members(tx: &Connection, t: &Turn, round: Option<i64>) -> Result<V
         params![t.group_id, t.origin_seq, round], |r| r.get(0))
 }
 
+fn discussion_interrupted(tx: &Connection, t: &Turn) -> Result<bool> {
+    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM butler_chat_group_message
+        WHERE group_id=?1 AND seq>?2 AND kind='message' AND sender_member IS NULL)",
+        params![t.group_id, t.origin_seq], |r| r.get(0))?)
+}
+
 /// 多轮讨论：一轮里所有人都说完（或跳过）后，参与者带着彼此的新发言进入下一轮。
 /// 这一轮没人再发言（都认为没有新内容）、到达计划轮数、用户插话或只剩一人时结束。
 fn advance_discussion(tx: &Connection, t: &Turn) -> Result<Vec<i64>> {
@@ -1323,16 +1396,14 @@ fn advance_discussion(tx: &Connection, t: &Turn) -> Result<Vec<i64>> {
             EXISTS(SELECT 1 FROM butler_chat_group_turn WHERE group_id=?1 AND origin_seq=?2 AND depth=0 AND round=?3 AND state IN ('queued','running')),
             EXISTS(SELECT 1 FROM butler_chat_group_turn WHERE group_id=?1 AND origin_seq=?2 AND depth=0 AND round=?3 AND reply_seq IS NOT NULL)",
         params![t.group_id, t.origin_seq, t.round], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if open || !spoke {
+    if open || !spoke || discussion_interrupted(tx, t)? {
         return Ok(Vec::new());
     }
-    let interrupted: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM butler_chat_group_message
-        WHERE group_id=?1 AND seq>?2 AND kind='message' AND sender_member IS NULL)", params![t.group_id, t.origin_seq], |r| r.get(0))?;
     let next = t.round + 1;
     let started: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM butler_chat_group_turn WHERE group_id=?1 AND origin_seq=?2 AND depth=0 AND round=?3)",
         params![t.group_id, t.origin_seq, next], |r| r.get(0))?;
     let members = discussion_members(tx, t, Some(t.round))?;
-    if interrupted || started || members.len() < 2 {
+    if started || members.len() < 2 {
         return Ok(Vec::new());
     }
     let trigger = get(tx, t.group_id)?.seq;
@@ -1345,13 +1416,16 @@ fn relay(tx: &Connection, t: &Turn, from: &Member, reply: &Message) -> Result<Ve
     let active = active_members(tx, t.group_id)?;
     let others = active.iter().filter(|m| m.id != from.id).cloned().collect::<Vec<_>>();
     // 讨论还有下一轮时，被 @ 的参与者会在下一轮回应，不再单独接力，避免同一人连说两次。
-    let discussing = if t.depth == 0 && t.round < t.rounds { discussion_members(tx, t, None)? } else { Vec::new() };
+    let discussing = if t.depth == 0 && t.round < t.rounds && !discussion_interrupted(tx, t)? {
+        discussion_members(tx, t, Some(t.round))?
+    } else {
+        Vec::new()
+    };
     let mut created = Vec::new();
     let review_due = t.depth > 0 && t.depth % RELAY_REVIEW_INTERVAL == 0;
     for target in parse_mentions(&reply.body, &others) {
-        let waiting: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM butler_chat_group_turn WHERE member_id=?1 AND state='queued' AND relay_review_pending=0 AND relay_confirmation_seq IS NULL)",
-            [target], |r| r.get(0))?;
-        if waiting || discussing.contains(&target) {
+        // 先登记邀请，开工时才能确定前面的排队项是否真的带上了这条点名。
+        if discussing.contains(&target) {
             continue;
         }
         let id = insert_turn(tx, NewTurn {
@@ -1495,13 +1569,68 @@ fn clip_body(body: &str) -> String {
     format!("{}\n…（原消息过长，后面部分未展开）", body.chars().take(INPUT_PER_MESSAGE_CHARS).collect::<String>())
 }
 
+fn pending_inputs(conn: &Connection, member: &Member) -> Result<std::collections::BTreeSet<i64>> {
+    let seqs: Vec<i64> = collect(conn, "SELECT t.trigger_seq FROM butler_chat_group_turn t
+        WHERE t.member_id=?1 AND t.state='queued' AND t.relay_confirmation_seq IS NULL
+          AND t.relay_review_pending=0 AND (t.trigger_seq>?2 OR EXISTS(
+              SELECT 1 FROM butler_group_input_gap g JOIN butler_chat_group_message p ON p.id=g.message_id
+              WHERE g.member_id=t.member_id AND p.group_id=t.group_id AND p.seq=t.trigger_seq))",
+        params![member.id, member.delivered_through], |row| row.get(0))?;
+    Ok(seqs.into_iter().collect())
+}
+
+/// 读取位置可以越过背景，但不能越过尚未装入输入的任务。调度结果也可能晚于第一次投递。
+fn remember_delivery(conn: &Connection, member: &Member, turn: i64, batch: &InputBatch, after: i64) -> Result<()> {
+    super::group_apps::remember_input(conn, turn, member.group_id, &batch.included, after)?;
+    if batch.omitted.is_empty() { return Ok(()); }
+    conn.execute("INSERT OR IGNORE INTO butler_group_input_gap(member_id,message_id)
+        SELECT ?1,p.id FROM json_each(?3) s JOIN butler_chat_group_message p ON p.group_id=?2 AND p.seq=s.value
+        WHERE p.route_state='pending' OR EXISTS(SELECT 1 FROM butler_chat_group_turn t
+            WHERE t.member_id=?1 AND t.state='queued' AND t.trigger_seq=p.seq)",
+        params![member.id, member.group_id, serde_json::to_string(&batch.omitted)?])?;
+    Ok(())
+}
+
+const CONTINUATION_PREFIX: &str = "上一段执行尚未向群里交付。请接着已有结果处理原任务。如果有操作被中断，先核对实际结果，避免重复执行。\n\n";
+
+/// 插话回执可能晚于下一次调度，必须按发送时的快照登记输入。
+pub(crate) struct InputBatch {
+    pub text: String,
+    files: Vec<i64>,
+    included: Vec<i64>,
+    omitted: Vec<i64>,
+    cutoff: Option<i64>,
+}
+
 /// 成员看到的是一段普通的聊天记录：谁说了什么、回复了谁。不包含任何调度字段。
-fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64, interjected_after: Option<i64>) -> Result<(String, Vec<i64>, Vec<i64>)> {
+fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64,
+    background_through: Option<i64>, joined_after: i64, interjected_after: Option<i64>,
+    priority: &std::collections::BTreeSet<i64>) -> Result<InputBatch> {
     let mut blocks = Vec::new();
-    let mut size = 0usize;
-    for message in delta.iter().rev() {
+    let mut text = if interjected_after.is_some() {
+        String::new()
+    } else {
+        format!("群聊「{}」的新消息：\n\n", group.name)
+    };
+    let mut size = text.chars().count();
+    if interjected_after.is_some() { size += CONTINUATION_PREFIX.chars().count(); }
+    let mut cutoff = None;
+    // 先选当前触发消息、插话和排队要求，背景从近到远填充。最终仍按原时间排序。
+    let is_live = |p: &Message| p.from_user() && interjected_after.is_some_and(|through| p.seq > through);
+    let mut candidates = delta.iter().rev().collect::<Vec<_>>();
+    candidates.sort_by_key(|p| {
+        if p.seq == trigger_seq && !is_live(p) { (0, 0) }
+        else if is_live(p) { (1, p.seq) }
+        else if priority.contains(&p.seq) { (2, p.seq) }
+        else { (3, 0) }
+    });
+    let mut batch_full = false;
+    for message in candidates {
         let mut files = Vec::new();
-        let interjection = message.from_user() && interjected_after.is_some_and(|through| message.seq > through);
+        let interjection = is_live(message);
+        let required = priority.contains(&message.seq);
+        if blocks.len() == INPUT_MESSAGE_LIMIT && !interjection { break; }
+        if batch_full && required && !interjection { continue; }
         let block = if message.kind == "message" {
             let quote = match message.reply_to.filter(|seq| *seq > joined_after) {
                 Some(seq) => match message_or_none(conn, group.id, seq)? {
@@ -1516,6 +1645,8 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
             files.extend(message.attachment_list.iter().map(|f| f.id));
             if interjection {
                 format!("用户插话{quote}：{}\n如果与当前工作有关，请据此调整后续操作；如果无关，请继续当前工作，无需专门回复这条消息。", message.body_with_files())
+            } else if required {
+                format!("{}{quote}：{}", speaker(message), message.body_with_files())
             } else {
                 format!("{}{quote}：{}", speaker(message), clip_body(&message.body_with_files()))
             }
@@ -1524,36 +1655,38 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
             let body = message.body.strip_prefix('你').map(|rest| format!("用户{rest}")).unwrap_or_else(|| message.body.clone());
             format!("〔系统〕{body}")
         };
-        let chars = block.chars().count();
-        if !blocks.is_empty() && message.seq != trigger_seq && !interjection && (blocks.len() >= INPUT_MESSAGE_LIMIT || size + chars > INPUT_CHAR_LIMIT) {
-            if message.seq < trigger_seq && interjected_after.is_none() { break; }
+        let chars = block.chars().count() + 2;
+        if !blocks.is_empty() && (blocks.len() >= INPUT_MESSAGE_LIMIT || size + chars > INPUT_CHAR_LIMIT) {
+            if interjection {
+                cutoff = blocks.last().map(|(seq, _, _)| *seq);
+                break;
+            }
+            if required { batch_full = true; }
             continue;
         }
         size += chars;
         blocks.push((message.seq, block, files));
     }
-    let included = blocks.iter().map(|(seq,_,_)| *seq).collect();
-    let omitted = delta.len() - blocks.len();
-    blocks.reverse();
-    let mut text = if interjected_after.is_some() {
-        String::new()
-    } else {
-        format!("群聊「{}」的新消息：\n\n", group.name)
-    };
-    if omitted > 0 {
-        text.push_str(&format!("（更早的 {omitted} 条群消息未展开）\n\n"));
+    blocks.sort_unstable_by_key(|(seq, _, _)| *seq);
+    let included = blocks.iter().map(|(seq,_,_)| *seq).collect::<Vec<_>>();
+    let mut omitted = Vec::new();
+    if blocks.len() < delta.len() {
+        omitted = delta.iter().filter(|p| p.kind == "message" && cutoff.is_none_or(|last| p.seq <= last)
+            && included.binary_search(&p.seq).is_err()).map(|p| p.seq).collect();
+        let note = format!("（有 {} 条群消息未展开）\n\n", delta.len() - blocks.len());
+        if size + note.chars().count() <= INPUT_CHAR_LIMIT { text.push_str(&note); }
     }
     let mut attachment_ids = Vec::new();
     for (i, (seq, block, files)) in blocks.into_iter().enumerate() {
         if i > 0 { text.push_str("\n\n"); }
-        if background_through.is_some_and(|through| seq <= through && seq < trigger_seq) {
+        if !priority.contains(&seq) && background_through.is_some_and(|through| seq <= through && seq < trigger_seq) {
             text.push_str("〔此前群聊背景，不重新执行旧请求〕");
         } else {
             for id in files { push_unique(&mut attachment_ids, id); }
         }
         text.push_str(&block);
     }
-    Ok((text, attachment_ids, included))
+    Ok(InputBatch { text, files: attachment_ids, included, omitted, cutoff })
 }
 
 fn message_or_none(conn: &Connection, group: i64, seq: i64) -> Result<Option<Message>> {

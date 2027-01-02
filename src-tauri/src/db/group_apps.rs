@@ -96,7 +96,7 @@ pub fn remember_input(
 ) -> Result<()> {
     conn.execute("INSERT OR IGNORE INTO group_app_input(turn_id,message_id,after_output_id)
         SELECT ?1,m.id,?4 FROM json_each(?3) s JOIN butler_chat_group_message m ON m.group_id=?2 AND m.seq=s.value
-        WHERE m.kind='message' AND m.sender_member IS NULL",params![turn,group,serde_json::to_string(seqs)?,after])?;
+        WHERE m.kind='message'",params![turn,group,serde_json::to_string(seqs)?,after])?;
     Ok(())
 }
 

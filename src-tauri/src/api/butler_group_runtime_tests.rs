@@ -36,6 +36,22 @@ fn test_group_stale_activity_releases_queue_only_after_grace() {
 }
 
 #[test]
+fn test_group_activity_grace_is_per_conversation_and_restarts_after_owner_returns() {
+    let shared = Shared::default();
+    let now = Instant::now();
+    let focus = Some((7, [17_i64, 18].as_slice()));
+    let other = Some((7, [19_i64].as_slice()));
+    assert!(activity_busy(&shared, 1, focus, false, now));
+    assert!(activity_busy(&shared, 2, other, false, now));
+    let later = now + IDLE_GRACE * 100;
+    assert!(activity_busy(&shared, 1, focus, true, later));
+    assert!(!activity_busy(&shared, 2, other, false, later));
+    assert!(activity_busy(&shared, 1, focus, false, later));
+    assert!(activity_busy(&shared, 1, focus, false, later + IDLE_GRACE - Duration::from_millis(1)));
+    assert!(!activity_busy(&shared, 1, focus, false, later + IDLE_GRACE));
+}
+
+#[test]
 fn test_group_check_dropped_during_delivery_releases_slot() {
     let state = Shared::default();
     lock(&state).checking.insert(42, Some(8));
@@ -260,6 +276,22 @@ fn message(seq: i64, sender: Option<i64>, body: &str) -> group::Message {
     group::Message { message_uid: None, reactions: None, request_key: None, attachment_list: Vec::new(), group_id: 1, seq, sender_member: sender, sender_assistant: sender.map(|id| id + 10),
         sender_name: if sender.is_some() { "成员".into() } else { "我".into() }, kind: "message".into(),
         body: body.into(), reply_to: None, created_at: String::new(), source_conversation_id: None, source_message_id: None }
+}
+
+#[test]
+fn test_group_quick_route_explicit_mention_overrides_quote_and_rejoin_respects_history() {
+    let mut rejoined = member(3, "小明");
+    rejoined.joined_after = 8;
+    let members = [member(1, "小明同学"), rejoined];
+    let old = group::Message { sender_assistant: Some(13), ..message(7, Some(2), "旧消息") };
+    let current = message(9, Some(3), "新消息");
+    let follow = message(10, None, "补充");
+    assert_eq!(quick_route(&follow, &members, Some(&old)), Routing::Ask(None));
+    assert_eq!(quick_route(&follow, &members, Some(&current)),
+        Routing::Plan(Plan { responders: vec![3], rounds: 1 }));
+    let request = message(11, None, "@小明同学 核对一下 @小明同学");
+    assert_eq!(quick_route(&request, &members, Some(&current)),
+        Routing::Plan(Plan { responders: vec![1], rounds: 1 }));
 }
 
 #[test]

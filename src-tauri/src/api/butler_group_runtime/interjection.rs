@@ -79,16 +79,16 @@ pub(super) async fn deliver(app: &AppHandle, turn: &group::Turn) -> anyhow::Resu
             .await.map_err(anyhow::Error::msg)?
     } else { None };
 
-    if let (Some(target), Some(text)) = (target, text) {
+    if let (Some(target), Some(batch)) = (target, text) {
         // A receipt can arrive after a long tool call. Stop and admission must
         // remain available while this member's serialized delivery is pending.
         drop(_gate);
         drop(_admission);
-        let receipt = session.handle.steer(target.to_owned(), text.clone(), Vec::new());
+        let receipt = session.handle.steer(target.to_owned(), batch.text.clone(), Vec::new());
         let ended = wait_for_end(app, id, conversation, &session.run_id, target);
         match wait_for_receipt(receipt, ended).await {
             Some(Ok(())) => {
-                database(app, "记录插话", move |conn| group::interjection::record_live_text(conn, &current, seq, &text))
+                database(app, "记录插话", move |conn| group::interjection::record_live_text(conn, &current, seq, &batch))
                     .await.map_err(anyhow::Error::msg)?;
                 return Ok(());
             }

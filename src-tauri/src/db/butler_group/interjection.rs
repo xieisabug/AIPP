@@ -35,6 +35,10 @@ pub(super) fn handoff(tx: &Connection, t: &Turn) -> Result<bool> {
 
 fn queue_continuation(tx: &Connection, t: &Turn, seq: i64) -> Result<()> {
     tx.execute("UPDATE butler_chat_group_turn SET state='done',updated_at=?2 WHERE id=?1", params![t.id, now()])?;
+    enqueue_continuation(tx, t, seq)
+}
+
+pub(super) fn enqueue_continuation(tx: &Connection, t: &Turn, seq: i64) -> Result<()> {
     let next = insert_turn(tx, NewTurn { group: t.group_id, member: t.member_id, trigger: seq,
         origin: t.origin_seq, round: t.round, rounds: t.rounds, depth: t.depth })?;
     tx.execute("UPDATE butler_chat_group_turn SET interjection_of=?2 WHERE id=?1", params![next, t.id])?;
@@ -91,24 +95,26 @@ pub fn resume_idle_tools(conn: &mut Connection, id: i64) -> Result<bool> {
 
 /// A live native steer can deliver text without ending the actor's current
 /// turn. Attachments use normal group dispatch with its file preparation.
-pub fn live_text(conn: &Connection, t: &Turn, seq: i64) -> Result<Option<String>> {
+pub(crate) fn live_text(conn: &Connection, t: &Turn, seq: i64) -> Result<Option<InputBatch>> {
     let through = t.input_through.context("群回复缺少输入位置")?;
     if seq <= through || pending(conn, t.id)?.is_none_or(|last| last < seq) { return Ok(None); }
     let m = member(conn, t.member_id)?;
     let delta = messages_between(conn, t.group_id, through, seq)?.into_iter()
         .filter(|message| message.sender_member != Some(m.id)).collect::<Vec<_>>();
-    let (text, files, _) = format_input(conn, &get(conn, t.group_id)?, &delta, seq, None, m.joined_after, Some(through))?;
-    Ok(files.is_empty().then_some(text))
+    let batch = format_input(conn, &get(conn, t.group_id)?, &delta, seq, None, m.joined_after,
+        Some(through), &pending_inputs(conn, &m)?)?;
+    Ok(batch.files.is_empty().then_some(batch))
 }
 
-pub fn record_live_text(conn: &mut Connection, t: &Turn, seq: i64, text: &str) -> Result<()> {
+pub(crate) fn record_live_text(conn: &mut Connection, t: &Turn, seq: i64, text: &InputBatch) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     write_live_text(&tx, t, seq, text)?;
     tx.commit()?;
     Ok(())
 }
 
-fn write_live_text(tx: &Connection, t: &Turn, seq: i64, text: &str) -> Result<()> {
+fn write_live_text(tx: &Connection, t: &Turn, seq: i64, batch: &InputBatch) -> Result<()> {
+    let seq = batch.cutoff.unwrap_or(seq);
     let changed = tx.execute("UPDATE butler_chat_group_turn SET input_through=?2,
         pending_interjection=CASE WHEN pending_interjection>?2 THEN pending_interjection END
         WHERE id=?1 AND state='running' AND input_through=?3 AND pending_interjection>=?2",
@@ -119,14 +125,10 @@ fn write_live_text(tx: &Connection, t: &Turn, seq: i64, text: &str) -> Result<()
         let metadata = serde_json::json!({"origin":"butler_group_interjection","turn_id":t.id,"group_id":t.group_id,
             "member_id":m.id,"through_seq":seq});
         tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,token_count,input_token_count,output_token_count,metadata_json)
-            VALUES(?1,'user',?2,?3,0,0,0,?4)", params![m.conversation_id,text,Utc::now(),metadata.to_string()])?;
+            VALUES(?1,'user',?2,?3,0,0,0,?4)", params![m.conversation_id,batch.text,Utc::now(),metadata.to_string()])?;
         let input = tx.last_insert_rowid();
         tx.execute("UPDATE butler_chat_group_turn SET interjection_input_id=?2 WHERE id=?1", params![t.id, input])?;
-        let through = t.input_through.context("群回复缺少输入位置")?;
-        let delta = messages_between(tx,t.group_id,through,seq)?.into_iter()
-            .filter(|message|message.sender_member!=Some(m.id)).collect::<Vec<_>>();
-        let (_,_,included) = format_input(tx,&get(tx,t.group_id)?,&delta,seq,None,m.joined_after,Some(through))?;
-        crate::db::group_apps::remember_input(tx,t.id,t.group_id,&included,input)?;
+        remember_delivery(tx, &m, t.id, batch, input)?;
     }
     Ok(())
 }

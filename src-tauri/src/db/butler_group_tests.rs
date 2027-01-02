@@ -938,6 +938,537 @@ fn test_credential_anchor_is_stable_for_running_turn_and_exact_for_published_rep
     assert_eq!(anchor.seq, question.seq, "queued requests retain the captured anchor after turn completion");
 }
 
+#[test]
+fn test_group_relay_survives_duplicate_queue_before_and_after_skip() {
+    for skip_first in [true, false] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+        let mut ids = Vec::new();
+        for (key, body, target) in [("a", "@乙 开始", 1), ("b", "@乙 补充", 1), ("c", "@甲 检查", 0)] {
+            let q = post_user(&mut conn, room.id, key, body, None).unwrap();
+            ids.push(route(&mut conn, room.id, q.seq, &[members[target].id], 1).unwrap()[0]);
+        }
+        assert!(run(&mut conn, ids[0]).2.contains("@乙 补充"));
+        run(&mut conn, ids[2]);
+        finish_turn(&mut conn, ids[0], Outcome::Reply("补充已处理".into())).unwrap();
+        if skip_first {
+            assert!(matches!(start_turn(&mut conn, ids[1]).unwrap(), Start::Skipped));
+        }
+        finish_turn(&mut conn, ids[2], Outcome::Reply("@乙 复查差异".into())).unwrap();
+        // 允许合并到已有排队项，也允许先跳过旧项再单独接力。
+        let mut replies = 0;
+        for _ in 0..2 {
+            let Some(next) = runnable_turns(&conn).unwrap().into_iter().next() else { break };
+            assert_eq!(next.member_id, members[1].id);
+            if let Start::Run { input, .. } = start_turn(&mut conn, next.id).unwrap() {
+                assert!(input.contains("@乙 复查差异") && !input.contains("@乙 补充"));
+                finish_turn(&mut conn, next.id, Outcome::Silent).unwrap();
+                replies += 1;
+            }
+        }
+        assert_eq!(replies, 1, "先跳过重复排队项={skip_first}");
+        assert!(open_turns(&conn, room.id).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn test_group_relay_to_fresh_waiter_combines_mentions_once() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+    let q = post_user(&mut conn, room.id, "q", "@所有人 分工", None).unwrap();
+    let ids = members.iter().map(|m| m.id).collect::<Vec<_>>();
+    let turns = route(&mut conn, room.id, q.seq, &ids, 1).unwrap();
+    run(&mut conn, turns[0]);
+    run(&mut conn, turns[1]);
+    for (id, body) in [(turns[0], "@丙 看正文"), (turns[1], "@丙 看附录")] {
+        finish_turn(&mut conn, id, Outcome::Reply(body.into())).unwrap();
+    }
+    let (_, _, input) = run(&mut conn, turns[2]);
+    assert!(input.contains("@丙 看正文") && input.contains("@丙 看附录"));
+    finish_turn(&mut conn, turns[2], Outcome::Silent).unwrap();
+    assert!(open_turns(&conn, room.id).unwrap().is_empty());
+}
+
+#[test]
+fn test_group_discussion_member_removed_before_or_after_other_answers() {
+    check_discussion_member_change(false);
+}
+
+#[test]
+fn test_group_discussion_member_reset_before_or_after_other_answers() {
+    check_discussion_member_change(true);
+}
+
+fn check_discussion_member_change(reset: bool) {
+    for (remove_last, started) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+        let q = post_user(&mut conn, room.id, "q", "讨论两轮", None).unwrap();
+        let ids = members.iter().map(|m| m.id).collect::<Vec<_>>();
+        let turns = route(&mut conn, room.id, q.seq, &ids, 2).unwrap();
+        let count = if started { 3 } else { 2 };
+        for &id in &turns[..count] { run(&mut conn, id); }
+        finish_turn(&mut conn, turns[0], Outcome::Reply("方案一".into())).unwrap();
+        let change_member = |conn: &mut Connection| {
+            if reset {
+                reset_member_context(conn, room.id, members[2].assistant_id).unwrap();
+            } else {
+                remove_member(conn, room.id, ids[2], "移出丙").unwrap();
+            }
+        };
+        if !remove_last { change_member(&mut conn); }
+        finish_turn(&mut conn, turns[1], Outcome::Reply("方案二".into())).unwrap();
+        if remove_last { change_member(&mut conn); }
+        assert!(finish_turn(&mut conn, turns[2], Outcome::Reply("迟到".into())).unwrap().is_none());
+        let next = runnable_turns(&conn).unwrap();
+        assert_eq!(next.iter().map(|t| t.member_id).collect::<Vec<_>>(), ids[..2],
+            "重置={reset}，丙最后退出本轮={remove_last}，丙已开工={started}");
+        assert!(next.iter().all(|t| t.round == 2 && t.origin_seq == q.seq));
+    }
+}
+
+#[test]
+fn test_group_explicit_relay_after_interjection_ends_discussion() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+    let q = post_user(&mut conn, room.id, "q", "讨论两轮", None).unwrap();
+    let turns = route(&mut conn, room.id, q.seq, &[members[0].id, members[1].id], 2).unwrap();
+    let (a, _, _) = run(&mut conn, turns[0]);
+    run(&mut conn, turns[1]);
+    finish_turn(&mut conn, turns[1], Outcome::Reply("乙已回答".into())).unwrap();
+    let update = post_user(&mut conn, room.id, "u", "@丙 补充材料", None).unwrap();
+    let c = route(&mut conn, room.id, update.seq, &[members[2].id], 1).unwrap()[0];
+    assert!(interjection::after_interrupt(&mut conn, a.id, a.input_message_id.unwrap()).unwrap());
+    run(&mut conn, c);
+    finish_turn(&mut conn, c, Outcome::Silent).unwrap();
+    let resumed = runnable_turns(&conn).unwrap();
+    assert_eq!(resumed.len(), 1);
+    let (a, _, _) = run(&mut conn, resumed[0].id);
+    assert_eq!(a.member_id, members[0].id);
+    finish_turn(&mut conn, a.id, Outcome::Reply("@乙 请单独核对".into())).unwrap();
+    let next = runnable_turns(&conn).unwrap();
+    assert_eq!(next.len(), 1, "不再续轮，但新发出的点名需要接力");
+    assert_eq!((next[0].member_id, next[0].depth), (members[1].id, 1));
+    assert!(run(&mut conn, next[0].id).2.contains("@乙 请单独核对"));
+}
+
+#[test]
+fn test_group_queued_request_outside_input_limit_is_still_delivered() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let mut ids = Vec::new();
+    for (key, body) in [("a", "第一项任务"), ("b", "第二项任务")] {
+        let q = post_user(&mut conn, room.id, key, body, None).unwrap();
+        ids.push(route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0]);
+    }
+    for i in 0..INPUT_MESSAGE_LIMIT {
+        notice(&conn, room.id, "notice", &format!("事件 {i}")).unwrap();
+    }
+    let (_, _, first) = run(&mut conn, ids[0]);
+    assert!(first.contains("第一项任务\n\n用户：第二项任务"), "两项要求应在首轮按发送顺序交付");
+    assert!(first.matches("〔系统〕").count() <= INPUT_MESSAGE_LIMIT - 2);
+    finish_turn(&mut conn, ids[0], Outcome::Reply("已办".into())).unwrap();
+    assert!(matches!(start_turn(&mut conn, ids[1]).unwrap(), Start::Skipped));
+}
+
+#[test]
+fn test_group_queued_request_outside_character_limit_is_still_delivered() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+    let a = post_user(&mut conn, room.id, "a", "@甲 初审", None).unwrap();
+    let first = route(&mut conn, room.id, a.seq, &[members[0].id], 1).unwrap()[0];
+    let b = post_user(&mut conn, room.id, "b", "@甲 另查合同", None).unwrap();
+    let second = route(&mut conn, room.id, b.seq, &[members[0].id], 1).unwrap()[0];
+    // 三条均未触及单条限制，合计加上发言人前缀恰好占满输入预算。
+    let body = format!("@乙 {}", "文".repeat(INPUT_CHAR_LIMIT / 3 - "用户：@乙 ".chars().count()));
+    for key in ["c", "d", "e"] {
+        let post = post_user(&mut conn, room.id, key, &body, None).unwrap();
+        route(&mut conn, room.id, post.seq, &[members[1].id], 1).unwrap();
+    }
+    let (_, _, input) = run(&mut conn, first);
+    reply(&conn, members[0].conversation_id, "初审完毕");
+    finish_turn(&mut conn, first, Outcome::Reply("初审完毕".into())).unwrap();
+    let delivered = crate::db::group_apps::receipts(&conn, room.id, b.seq).unwrap();
+    assert!(input.contains("@甲 初审\n\n用户：@甲 另查合同"));
+    assert_eq!(delivered[0]["confirmed"], true);
+    assert!(input.chars().count() <= INPUT_CHAR_LIMIT);
+    assert!(matches!(start_turn(&mut conn, second).unwrap(), Start::Skipped));
+}
+
+#[test]
+fn test_group_late_steer_and_result_after_stop_reset_or_removal() {
+    for action in ["stop", "member_reset", "room_reset", "remove"] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+        let q = post_user(&mut conn, room.id, "q", "@甲 开始", None).unwrap();
+        let id = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+        let (t, m, _) = run(&mut conn, id);
+        let update = post_user(&mut conn, room.id, "u", "@甲 追加", None).unwrap();
+        let text = interjection::live_text(&conn, &t, update.seq).unwrap().unwrap();
+        route(&mut conn, room.id, update.seq, &[m.id], 1).unwrap();
+        match action {
+            "stop" => { stop(&mut conn, room.id).unwrap(); }
+            "member_reset" => { reset_member_context(&mut conn, room.id, m.assistant_id).unwrap(); }
+            "room_reset" => {
+                let expected = members.iter().map(|m| m.conversation_id).collect::<Vec<_>>();
+                reset_context(&mut conn, room.id, &expected).unwrap();
+            }
+            "remove" => { remove_member(&mut conn, room.id, m.id, "移出甲").unwrap(); }
+            _ => unreachable!(),
+        }
+        let before = get(&conn, room.id).unwrap().seq;
+        interjection::record_live_text(&mut conn, &t, update.seq, &text).unwrap();
+        assert!(!interjection::after_interrupt(&mut conn, id, t.input_message_id.unwrap()).unwrap());
+        assert!(finish_turn(&mut conn, id, Outcome::Reply("@乙 迟到".into())).unwrap().is_none());
+        assert_eq!(turn(&conn, id).unwrap().input_through, t.input_through, "{action}");
+        assert_eq!(get(&conn, room.id).unwrap().seq, before, "{action}");
+        assert!(open_turns(&conn, room.id).unwrap().is_empty(), "{action}");
+        assert!(recover(&mut conn, &recovery_tools()).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn test_group_late_route_success_and_failure_after_stop_or_reset_are_noops() {
+    for reset in [false, true] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲"]);
+        let post = post_user(&mut conn, room.id, "key", "等待调度", None).unwrap();
+        if reset {
+            reset_context(&mut conn, room.id, &[members[0].conversation_id]).unwrap();
+        } else {
+            stop(&mut conn, room.id).unwrap();
+        }
+        let before = get(&conn, room.id).unwrap().seq;
+        assert!(route(&mut conn, room.id, post.seq, &[members[0].id], 1).unwrap().is_empty());
+        assert!(!fail_route(&mut conn, room.id, post.seq, "迟到的错误").unwrap());
+        assert_eq!(post_user(&mut conn, room.id, "key", "等待调度", None).unwrap().seq, post.seq);
+        assert_eq!(get(&conn, room.id).unwrap().seq, before);
+        assert!(!has_pending_route(&conn, room.id).unwrap());
+        assert!(open_turns(&conn, room.id).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn test_group_restart_pending_interjection_does_not_leak_across_rooms() {
+    let mut conn = setup();
+    let tools = recovery_tools();
+    let (a, ma) = group_with(&mut conn, &["甲"]);
+    let (b, mb) = group_with(&mut conn, &["甲"]);
+    assert_eq!(ma[0].assistant_id, mb[0].assistant_id);
+    let mut turns = Vec::new();
+    for (room, m, body) in [(&a, &ma[0], "作废的旧答案"), (&b, &mb[0], "另一群的完整答案")] {
+        let post = post_user(&mut conn, room.id, "same-key", "开始", None).unwrap();
+        let id = route(&mut conn, room.id, post.seq, &[m.id], 1).unwrap()[0];
+        run(&mut conn, id);
+        reply(&conn, m.conversation_id, body);
+        turns.push(id);
+    }
+    let update = post_user(&mut conn, a.id, "update", "换一个方向", None).unwrap();
+    let next = route(&mut conn, a.id, update.seq, &[ma[0].id], 1).unwrap()[0];
+    assert_eq!(recover(&mut conn, &tools).unwrap().len(), 2);
+    assert!(recover(&mut conn, &tools).unwrap().is_empty());
+    assert_eq!(turn(&conn, turns[0]).unwrap().state, "failed");
+    assert_eq!(turn(&conn, turns[1]).unwrap().state, "done");
+    let history = messages(&conn, a.id, None, 20).unwrap();
+    assert_eq!(history.iter().filter(|m| m.kind == "error").count(), 1);
+    assert!(history.iter().all(|m| m.sender_member.is_none()));
+    let other = messages(&conn, b.id, None, 20).unwrap();
+    assert_eq!(other.iter().filter(|m| m.body == "另一群的完整答案").count(), 1);
+    assert_eq!(runnable_turns(&conn).unwrap().len(), 1);
+    let (_, _, input) = run(&mut conn, next);
+    assert!(input.contains("换一个方向") && !input.contains("另一群的完整答案"));
+}
+
+#[test]
+fn test_group_discussion_reply_silent_failure_all_finish_orders() {
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+        let q = post_user(&mut conn, room.id, "q", "讨论两轮", None).unwrap();
+        let ids = members.iter().map(|m| m.id).collect::<Vec<_>>();
+        let turns = route(&mut conn, room.id, q.seq, &ids, 2).unwrap();
+        for id in &turns { run(&mut conn, *id); }
+        for (index, who) in order.into_iter().enumerate() {
+            let outcome = match who {
+                0 => Outcome::Reply("@乙 提一个方案".into()),
+                1 => Outcome::Silent,
+                _ => Outcome::Failed("通道中断".into()),
+            };
+            finish_turn(&mut conn, turns[who], outcome).unwrap().unwrap();
+            assert!(finish_turn(&mut conn, turns[who], Outcome::Silent).unwrap().is_none());
+            if index < 2 { assert!(runnable_turns(&conn).unwrap().is_empty(), "{order:?}"); }
+        }
+        let next = runnable_turns(&conn).unwrap();
+        assert_eq!(next.iter().map(|t| t.member_id).collect::<Vec<_>>(), ids, "{order:?}");
+        assert!(next.iter().all(|t| t.round == 2 && t.depth == 0));
+        let ids = next.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert!(finish_round(&mut conn, &ids, &[None; 3]).is_empty());
+    }
+}
+
+#[test]
+fn test_group_delayed_text_ack_followed_by_attachment_keeps_latest_handoff() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content)
+        VALUES(1,-1,1,'new.png','data:image/png;base64,AA==')").unwrap();
+    let first = post_user(&mut conn, room.id, "task", "审图", None).unwrap();
+    let id = route(&mut conn, room.id, first.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, m, _) = run(&mut conn, id);
+    let text = post_user(&mut conn, room.id, "text", "以新图为准", None).unwrap();
+    let steer = interjection::live_text(&conn, &t, text.seq).unwrap().unwrap();
+    let file = post_user_files(&mut conn, room.id, "file", "新图", None, &[1]).unwrap();
+    for update in [&text, &file] {
+        route(&mut conn, room.id, update.seq, &[m.id], 1).unwrap();
+    }
+    for _ in 0..2 {
+        interjection::record_live_text(&mut conn, &t, text.seq, &steer).unwrap();
+    }
+    let current = turn(&conn, id).unwrap();
+    assert_eq!(current.pending_interjection, Some(file.seq));
+    assert!(interjection::live_text(&conn, &current, file.seq).unwrap().is_none());
+    reply(&conn, m.conversation_id, "等待新图");
+    assert!(interjection::after_interrupt(&mut conn, id, t.input_message_id.unwrap()).unwrap());
+    let ready = runnable_turns(&conn).unwrap();
+    assert_eq!(ready.len(), 1);
+    let Start::Run { turn, input, attachment_ids, .. } = start_turn(&mut conn, ready[0].id).unwrap()
+        else { panic!("接续应先于普通排队项") };
+    assert_eq!(turn.trigger_seq, file.seq);
+    assert_eq!(attachment_ids, [1]);
+    assert!(input.contains("new.png") && !input.contains("以新图为准"));
+}
+
+#[test]
+fn test_group_user_interjects_during_work_and_later_mention_reaches_member_once() {
+    for mention_before_ack in [false, true] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["小美", "小P"]);
+        let q = post_user(&mut conn, room.id, "first", "@小美 初审", None).unwrap();
+        let first = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+        let (t, m, _) = run(&mut conn, first);
+        let update = post_user(&mut conn, room.id, "update", "@小美 补充条件，@小P 检查", None).unwrap();
+        assert_eq!(interjection::pending(&conn, first).unwrap(), Some(update.seq));
+        let ids = route(&mut conn, room.id, update.seq, &[m.id, members[1].id], 1).unwrap();
+        run(&mut conn, ids[1]);
+        let mention = |conn: &mut Connection| {
+            finish_turn(conn, ids[1], Outcome::Reply("@小美 复查差异".into())).unwrap().unwrap();
+        };
+        if mention_before_ack { mention(&mut conn); }
+        assert!(!interjection::after_tools(&mut conn, m.conversation_id, t.input_message_id).unwrap());
+        assert_eq!(turn(&conn, first).unwrap().input_through, Some(update.seq));
+        if !mention_before_ack { mention(&mut conn); }
+        assert!(interjection::pending(&conn, first).unwrap().is_none());
+        assert!(runnable_turns(&conn).unwrap().is_empty());
+        finish_turn(&mut conn, first, Outcome::Reply("初审完成".into())).unwrap();
+        let mut deliveries = 0;
+        for _ in 0..2 {
+            let Some(next) = runnable_turns(&conn).unwrap().into_iter().next() else { break };
+            if let Start::Run { member, input, .. } = start_turn(&mut conn, next.id).unwrap() {
+                assert_eq!(member.id, m.id);
+                assert!(input.contains("复查差异") && !input.contains("补充条件"));
+                deliveries += 1;
+                finish_turn(&mut conn, next.id, Outcome::Silent).unwrap();
+            }
+        }
+        assert_eq!(deliveries, 1, "小P 在工具返回前点名={mention_before_ack}");
+        assert!(open_turns(&conn, room.id).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn test_group_whole_reset_ends_discussion_even_when_last_member_is_pending() {
+    for started in [false, true] {
+        let mut conn = setup();
+        let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+        let ids = members.iter().map(|m| m.id).collect::<Vec<_>>();
+        let q = post_user(&mut conn, room.id, "q", "讨论三轮", None).unwrap();
+        let turns = route(&mut conn, room.id, q.seq, &ids, 3).unwrap();
+        let count = if started { 3 } else { 2 };
+        for &id in &turns[..count] { run(&mut conn, id); }
+        for &id in &turns[..2] {
+            finish_turn(&mut conn, id, Outcome::Reply("第一轮观点".into())).unwrap();
+        }
+        let expected = members.iter().map(|m| m.conversation_id).collect::<Vec<_>>();
+        reset_context(&mut conn, room.id, &expected).unwrap();
+        assert!(finish_turn(&mut conn, turns[2], Outcome::Reply("@甲 迟到".into())).unwrap().is_none());
+        assert!(open_turns(&conn, room.id).unwrap().is_empty());
+        let later: i64 = conn.query_row("SELECT count(*) FROM butler_chat_group_turn
+            WHERE group_id=?1 AND round>1", [room.id], |row| row.get(0)).unwrap();
+        assert_eq!(later, 0, "全群重置不应创建任何续轮");
+        assert_eq!(active_members(&conn, room.id).unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn test_group_priority_batches_survive_restart_and_confirm_only_included_requests() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["小美"]);
+    let mut jobs = Vec::new();
+    for key in ["第一项", "第二项", "第三项", "第四项"] {
+        let body = format!("{key}{}", "文".repeat(16000));
+        let p = post_user(&mut conn, room.id, key, &body, None).unwrap();
+        let id = route(&mut conn, room.id, p.seq, &[members[0].id], 1).unwrap()[0];
+        jobs.push((id, p.seq));
+    }
+    let (first, m, input) = run(&mut conn, jobs[0].0);
+    assert!(input.contains("第一项") && input.contains("第二项") && input.contains("第三项"));
+    assert!(!input.contains("第四项") && input.chars().count() <= INPUT_CHAR_LIMIT);
+    reply(&conn, m.conversation_id, "前三项已完成");
+    finish_turn(&mut conn, first.id, Outcome::Reply("前三项已完成".into())).unwrap();
+    recover(&mut conn, &recovery_tools()).unwrap();
+    for &(id, seq) in &jobs[1..3] {
+        assert_eq!(crate::db::group_apps::receipts(&conn, room.id, seq).unwrap()[0]["confirmed"], true);
+        assert!(matches!(start_turn(&mut conn, id).unwrap(), Start::Skipped));
+    }
+    let (id, seq) = jobs[3];
+    assert_eq!(crate::db::group_apps::receipts(&conn, room.id, seq).unwrap()[0]["confirmed"], false);
+    let (_, _, text) = run(&mut conn, id);
+    assert!(text.contains("第四项") && !text.contains("第三项"));
+    reply(&conn, m.conversation_id, "补充完成");
+    finish_turn(&mut conn, id, Outcome::Reply("补充完成".into())).unwrap();
+    assert_eq!(crate::db::group_apps::receipts(&conn, room.id, seq).unwrap()[0]["confirmed"], true);
+    assert!(open_turns(&conn, room.id).unwrap().is_empty());
+}
+
+#[test]
+fn test_group_priority_late_route_recovers_only_the_unseen_message() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+    let old = post_user(&mut conn, room.id, "old", "等调度的旧要求", None).unwrap();
+    for i in 0..INPUT_MESSAGE_LIMIT {
+        post_user(&mut conn, room.id, &format!("p{i}"), &format!("后来的消息{i}"), None).unwrap();
+    }
+    let task = post_user(&mut conn, room.id, "task", "@甲 先开工", None).unwrap();
+    let target = [members[0].id];
+    let id = route(&mut conn, room.id, task.seq, &target, 1).unwrap()[0];
+    let (_, m, text) = run(&mut conn, id);
+    assert!(!text.contains("等调度的旧要求"));
+    reply(&conn, m.conversation_id, "开工了");
+    finish_turn(&mut conn, id, Outcome::Reply("开工了".into())).unwrap();
+    let late = route(&mut conn, room.id, old.seq, &target, 1).unwrap()[0];
+    let (_, _, input) = run(&mut conn, late);
+    assert!(input.contains("等调度的旧要求") && !input.contains("先开工"));
+}
+
+#[test]
+fn test_group_priority_keeps_queued_quote_files_and_member_handoff_in_order() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url)
+        VALUES(1,-1,1,'old.png'),(2,-1,1,'new.png')").unwrap();
+    let old = post_user_files(&mut conn, room.id, "old", "原始附件", None, &[1]).unwrap();
+    let q = post_user(&mut conn, room.id, "q", "@甲 审稿", None).unwrap();
+    let first = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+    let extra = post_user_files(&mut conn, room.id, "e", "@甲 对照附图", Some(old.seq), &[2]).unwrap();
+    route(&mut conn, room.id, extra.seq, &[members[0].id], 1).unwrap();
+    let invite = route(&mut conn, room.id, old.seq, &[members[1].id], 1).unwrap()[0];
+    run(&mut conn, invite);
+    finish_turn(&mut conn, invite, Outcome::Reply("@甲 注意落款".into())).unwrap();
+    for i in 0..INPUT_MESSAGE_LIMIT {
+        notice(&conn, room.id, "notice", &format!("事件 {i}")).unwrap();
+    }
+    let Start::Run { input, attachment_ids, .. } = start_turn(&mut conn, first).unwrap()
+        else { panic!("未启动审稿") };
+    assert_eq!(attachment_ids, [1, 2]);
+    assert!(input.contains("回复 用户：「原始附件 [图片：old.png]」"));
+    assert!(input.find("审稿").unwrap() < input.find("对照附图").unwrap());
+    assert!(input.find("对照附图").unwrap() < input.find("注意落款").unwrap());
+}
+
+#[test]
+fn test_group_priority_does_not_replay_before_member_reset_on_late_route() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let old = post_user(&mut conn, room.id, "old", "重置前的要求", None).unwrap();
+    let reset = reset_member_context(&mut conn, room.id, members[0].assistant_id).unwrap();
+    let target = [reset.new_member.id];
+    let new = post_user(&mut conn, room.id, "new", "重置后开工", None).unwrap();
+    let id = route(&mut conn, room.id, new.seq, &target, 1).unwrap()[0];
+    assert!(!run(&mut conn, id).2.contains("重置前的要求"));
+    finish_turn(&mut conn, id, Outcome::Silent).unwrap();
+    let late = route(&mut conn, room.id, old.seq, &target, 1).unwrap()[0];
+    assert!(matches!(start_turn(&mut conn, late).unwrap(), Start::Skipped));
+}
+
+#[test]
+fn test_group_priority_long_live_updates_are_delivered_in_order_without_losing_pending() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let q = post_user(&mut conn, room.id, "q", "开始", None).unwrap();
+    let id = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, m, _) = run(&mut conn, id);
+    let mut posts = Vec::new();
+    for key in ["追加一", "追加二", "追加三", "追加四"] {
+        let p = post_user(&mut conn, room.id, key, &format!("{key}{}", "文".repeat(16000)), None).unwrap();
+        posts.push(p.seq);
+    }
+    assert!(!interjection::after_tools(&mut conn, m.conversation_id, t.input_message_id).unwrap());
+    assert_eq!(turn(&conn, id).unwrap().input_through, Some(posts[2]));
+    assert_eq!(interjection::pending(&conn, id).unwrap(), Some(posts[3]));
+    assert!(!interjection::after_tools(&mut conn, m.conversation_id, t.input_message_id).unwrap());
+    assert_eq!(interjection::pending(&conn, id).unwrap(), None);
+    let texts: Vec<String> = collect(&conn, "SELECT content FROM message WHERE conversation_id=?1
+        AND message_type='user' AND id>?2 ORDER BY id", params![m.conversation_id, t.input_message_id], |r| r.get(0)).unwrap();
+    assert_eq!(texts.len(), 2);
+    assert!(texts.iter().all(|s| s.chars().count() <= INPUT_CHAR_LIMIT));
+    assert!(texts[0].contains("追加一") && texts[0].contains("追加三") && !texts[0].contains("追加四"));
+    assert!(texts[1].contains("追加四") && !texts[1].contains("追加三"));
+}
+
+#[test]
+fn test_group_priority_upgrade_recovers_only_provably_omitted_queued_request() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let mut jobs = Vec::new();
+    for key in ["已办", "遗漏", "一并处理"] {
+        let p = post_user(&mut conn, room.id, key, key, None).unwrap();
+        let id = route(&mut conn, room.id, p.seq, &[members[0].id], 1).unwrap()[0];
+        jobs.push((id, p.seq));
+    }
+    let (t, m, _) = run(&mut conn, jobs[0].0);
+    // 模拟旧版：第一轮越过中间一条，实际输入记录和回执都没有那条消息。
+    conn.execute("DELETE FROM group_app_input WHERE turn_id=?1 AND message_id IN
+        (SELECT id FROM butler_chat_group_message WHERE group_id=?2 AND seq=?3)",
+        params![t.id, room.id, jobs[1].1]).unwrap();
+    reply(&conn, m.conversation_id, "已办完");
+    finish_turn(&mut conn, t.id, Outcome::Reply("已办完".into())).unwrap();
+    conn.execute_batch("DROP TABLE IF EXISTS butler_group_input_gap").unwrap();
+    schema(&conn).unwrap();
+    schema(&conn).unwrap();
+    let (_, _, text) = run(&mut conn, jobs[1].0);
+    assert!(text.contains("遗漏") && !text.contains("一并处理"));
+    finish_turn(&mut conn, jobs[1].0, Outcome::Silent).unwrap();
+    assert!(matches!(start_turn(&mut conn, jobs[2].0).unwrap(), Start::Skipped));
+}
+
+#[test]
+fn test_group_priority_handoff_splits_large_updates_and_preserves_interruption_order() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let q = post_user(&mut conn, room.id, "task", "审稿", None).unwrap();
+    let id = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, m, _) = run(&mut conn, id);
+    reply(&conn, m.conversation_id, "已读取材料");
+    for key in ["补充甲", "补充乙", "补充丙", "补充丁"] {
+        let msg = post_user(&mut conn, room.id, key, &format!("{key}{}", "文".repeat(16000)), None).unwrap();
+        route(&mut conn, room.id, msg.seq, &[m.id], 1).unwrap();
+    }
+    assert!(interjection::after_interrupt(&mut conn, id, t.input_message_id.unwrap()).unwrap());
+    let next = runnable_turns(&conn).unwrap()[0].id;
+    let (_, _, first) = run(&mut conn, next);
+    assert!(first.contains("补充甲") && first.contains("补充丙") && !first.contains("补充丁"));
+    finish_turn(&mut conn, next, Outcome::Silent).unwrap();
+    let last = runnable_turns(&conn).unwrap()[0].id;
+    let (_, _, second) = run(&mut conn, last);
+    assert!(!second.contains("补充丙") && second.contains("用户插话：补充丁"));
+    finish_turn(&mut conn, last, Outcome::Silent).unwrap();
+    for _ in 0..4 {
+        let Some(duplicate) = runnable_turns(&conn).unwrap().into_iter().next() else { break };
+        assert!(matches!(start_turn(&mut conn, duplicate.id).unwrap(), Start::Skipped));
+    }
+    assert!(open_turns(&conn, room.id).unwrap().is_empty());
+}
+
 fn recovery_tools() -> Connection {
     let tools = Connection::open_in_memory().unwrap();
     tools.execute_batch("CREATE TABLE mcp_tool_call(id INTEGER PRIMARY KEY, conversation_id INTEGER,
