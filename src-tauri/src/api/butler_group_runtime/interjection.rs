@@ -3,6 +3,44 @@ use crate::api::ai::agent_driver::lifecycle;
 use crate::api::{ai_api::native_queue, butler_peer};
 use crate::db::assistant_db::AssistantDatabase;
 
+pub(super) async fn wait_for_receipt<E>(
+    receipt: impl std::future::Future<Output = Result<(), E>>,
+    ended: impl std::future::Future<Output = ()>,
+) -> Option<Result<(), E>> {
+    tokio::select! {
+        biased;
+        result = receipt => Some(result),
+        () = ended => None,
+    }
+}
+
+// 工具可能执行很久。只有原回合已经结束或被替换，才给迟到的回执留最后一段时间。
+async fn wait_for_end(app: &AppHandle, id: i64, conversation: i64, run: &str, target: &str) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        match database(app, "检查插话", move |conn| group::interjection::pending(conn, id)).await {
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(turn=id, %error, "cannot check pending group steering");
+                continue;
+            }
+            Ok(Some(_)) => {}
+        }
+        match lifecycle::lookup_session(app, conversation).await {
+            Ok(Some(session)) if session.run_id == run && session.snapshot["current_turn_id"] == target
+                && native_queue::active(&session).unwrap_or(true) => continue,
+            Err(error) => {
+                tracing::warn!(turn=id, %error, "cannot inspect native session during group steering");
+                continue;
+            }
+            _ => {
+                tokio::time::sleep(IDLE_GRACE).await;
+                return;
+            }
+        }
+    }
+}
+
 pub(super) async fn deliver(app: &AppHandle, turn: &group::Turn) -> anyhow::Result<()> {
     let Some(input) = turn.input_message_id else { return Ok(()) };
     if turn.pending_interjection.is_none() { return Ok(()); }
@@ -46,13 +84,21 @@ pub(super) async fn deliver(app: &AppHandle, turn: &group::Turn) -> anyhow::Resu
         // remain available while this member's serialized delivery is pending.
         drop(_gate);
         drop(_admission);
-        match session.handle.steer(target.to_owned(), text.clone(), Vec::new()).await {
-            Ok(()) => {
+        let receipt = session.handle.steer(target.to_owned(), text.clone(), Vec::new());
+        let ended = wait_for_end(app, id, conversation, &session.run_id, target);
+        match wait_for_receipt(receipt, ended).await {
+            Some(Ok(())) => {
                 database(app, "记录插话", move |conn| group::interjection::record_live_text(conn, &current, seq, &text))
                     .await.map_err(anyhow::Error::msg)?;
                 return Ok(());
             }
-            Err(error) => tracing::debug!(turn=id, %error, "native turn rejected group steering"),
+            Some(Err(error)) => tracing::debug!(turn=id, %error, "native turn rejected group steering"),
+            None => {
+                // 没收到回执不能推断通道拒收。不能发布旧答复，也不能自动重复操作。
+                record_failure(app, id, member.group_id,
+                    "原生回合已结束，未能确认插话是否送达，未自动重试。请核对执行记录。".into()).await;
+                return Ok(());
+            }
         }
         let _admission = butler_peer::admit_turn(conversation).await;
         let _gate = lifecycle::lock_conversation(app, conversation).await?;

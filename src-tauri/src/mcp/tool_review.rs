@@ -35,6 +35,11 @@ fn review_cancel_registry() -> &'static ReviewCancelRegistry {
     REVIEW_CANCEL_REGISTRY.get_or_init(|| Arc::new(Mutex::new(HashMap::new())))
 }
 
+pub(crate) async fn any_under_review(ids: &[i64]) -> bool {
+    let registry = review_cancel_registry().lock().await;
+    ids.iter().any(|id| registry.contains_key(id))
+}
+
 async fn register_review_cancel_token(call_id: i64) -> CancellationToken {
     let token = CancellationToken::new();
     let mut registry = review_cancel_registry().lock().await;

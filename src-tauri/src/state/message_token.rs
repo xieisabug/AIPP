@@ -56,6 +56,10 @@ impl MessageTokenManager {
         token
     }
 
+    pub(crate) async fn has_running_task(&self, conversation_id: i64) -> bool {
+        self.task_handles.lock().await.get(&conversation_id).is_some_and(|task| !task.is_finished())
+    }
+
     pub async fn cancel_request(&self, conversation_id: i64) {
         {
             let mut cancelled = self.cancelled_conversations.lock().await;

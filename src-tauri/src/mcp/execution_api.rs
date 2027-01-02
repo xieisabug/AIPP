@@ -70,6 +70,11 @@ fn local_tool_activity() -> &'static std::sync::Mutex<HashMap<i64, usize>> {
 
 struct LocalToolActivity(i64);
 #[cfg(test)]
+pub(crate) fn hold_test_tool_execution(id: i64) -> impl Drop {
+    LocalToolActivity::enter(id)
+}
+
+#[cfg(test)]
 #[path = "mobile_activity_tests.rs"]
 mod mobile_activity_tests;
 impl LocalToolActivity {
@@ -90,6 +95,11 @@ impl Drop for LocalToolActivity {
 
 fn continuation_lock_registry() -> &'static ContinuationLockRegistry {
     CONTINUATION_LOCKS.get_or_init(|| Arc::new(Mutex::new(HashMap::new())))
+}
+
+pub(crate) async fn continuation_running(conversation: i64) -> bool {
+    continuation_lock_registry().lock().await.get(&conversation)
+        .is_some_and(|gate| gate.try_lock().is_err())
 }
 
 fn pick_continuation_window(app_handle: &tauri::AppHandle) -> Option<tauri::Window> {

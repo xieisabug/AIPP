@@ -577,7 +577,8 @@ pub fn turn(conn: &Connection, id: i64) -> Result<Turn> {
 /// 尚未结束的回复（排队或进行中），供界面显示“正在输入”。
 pub fn open_turns(conn: &Connection, group: i64) -> Result<Vec<Turn>> {
     collect(conn, &format!("SELECT {TURN_COLUMNS} FROM butler_chat_group_turn
-        WHERE group_id=?1 AND state IN ('queued','running') ORDER BY id"), [group], turn_row)
+        WHERE group_id=?1 AND (state='running' OR (state='queued' AND relay_confirmation_seq IS NULL))
+        ORDER BY id"), [group], turn_row)
 }
 
 pub fn running_turns(conn: &Connection) -> Result<Vec<Turn>> {
@@ -970,16 +971,30 @@ pub struct RelayReview {
 }
 
 /// 只沿本次邀请的公开消息回溯，群里同时进行的其他接力不会混进审核依据。
-fn relay_review(conn: &Connection, t: &Turn, target: String) -> Result<RelayReview> {
+fn relay_review(conn: &Connection, t: &Turn, target: String) -> Result<Option<RelayReview>> {
     let mut seq = t.trigger_seq;
     let mut history = Vec::new();
     for _ in 0..RELAY_REVIEW_INTERVAL {
-        history.push(message(conn, t.group_id, seq)?);
-        seq = conn.query_row("SELECT trigger_seq FROM butler_chat_group_turn
-            WHERE group_id=?1 AND reply_seq=?2 AND origin_seq=?3", params![t.group_id, seq, t.origin_seq], |r| r.get(0))?;
+        let Some(reply) = message_or_none(conn, t.group_id, seq)? else { return Ok(None) };
+        history.push(reply);
+        // 中断接续的 trigger_seq 是用户插话。沿同一成员、同一分支的旧轮次回到
+        // 原邀请，每次只能回到更早的轮次，避免损坏的历史形成环。
+        let previous: Option<i64> = conn.query_row(
+            "WITH RECURSIVE chain(id,member_id,depth,trigger_seq,interjection_of) AS (
+                SELECT id,member_id,depth,trigger_seq,interjection_of FROM butler_chat_group_turn
+                WHERE group_id=?1 AND reply_seq=?2 AND origin_seq=?3
+                UNION ALL
+                SELECT p.id,p.member_id,p.depth,p.trigger_seq,p.interjection_of
+                FROM butler_chat_group_turn p JOIN chain c ON p.id=c.interjection_of
+                WHERE p.id<c.id AND p.group_id=?1 AND p.origin_seq=?3
+                  AND p.member_id=c.member_id AND p.depth=c.depth
+            ) SELECT trigger_seq FROM chain WHERE interjection_of IS NULL",
+            params![t.group_id, seq, t.origin_seq], |r| r.get(0)).optional()?;
+        let Some(previous) = previous.filter(|previous| *previous < seq) else { return Ok(None) };
+        seq = previous;
     }
     history.reverse();
-    Ok(RelayReview { origin: message(conn, t.group_id, t.origin_seq)?, history, target })
+    Ok(message_or_none(conn, t.group_id, t.origin_seq)?.map(|origin| RelayReview { origin, history, target }))
 }
 
 /// 审核结果只作用于仍在排队的这一项。停止、移出、重复回执均不会重新发起接力。
@@ -1055,7 +1070,14 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
     }
     let pending: bool = tx.query_row("SELECT relay_review_pending FROM butler_chat_group_turn WHERE id=?1", [id], |r| r.get(0))?;
     if pending {
-        let review = relay_review(&tx, &t, m.name)?;
+        let Some(review) = relay_review(&tx, &t, m.name.clone())? else {
+            let reason = format!("给 {} 的接力记录不完整，无法审核，已结束本次接力。需要继续时请重新 @ 对方。", m.name);
+            tx.execute("UPDATE butler_chat_group_turn SET state='failed',error=?2,
+                relay_review_pending=0,updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, reason])?;
+            notice(&tx, t.group_id, "error", &reason)?;
+            tx.commit()?;
+            return Ok(Start::Skipped);
+        };
         tx.commit()?;
         return Ok(Start::Review(review));
     }
@@ -1343,11 +1365,14 @@ fn relay(tx: &Connection, t: &Turn, from: &Member, reply: &Message) -> Result<Ve
     Ok(created)
 }
 
-/// 停止群里所有排队和进行中的回复。返回需要打断执行的回复。
+/// 每个成员只返回一次。执行中的回复需要打断，仅排队的成员只核对残留状态。
 pub fn stop(conn: &mut Connection, group: i64) -> Result<Vec<Turn>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     get(&tx, group)?;
-    let running = collect(&tx, &format!("SELECT {TURN_COLUMNS} FROM butler_chat_group_turn WHERE group_id=?1 AND state='running'"), [group], turn_row)?;
+    let mut targets = open_turns(&tx, group)?;
+    targets.sort_by_key(|t| t.state != "running");
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|t| seen.insert(t.member_id));
     let routes = tx.execute("UPDATE butler_chat_group_message SET route_state='cancelled' WHERE group_id=?1 AND route_state='pending'", [group])?;
     let turns = tx.execute("UPDATE butler_chat_group_turn SET state='cancelled', error='用户停止了回复', updated_at=?2
         WHERE group_id=?1 AND state IN ('queued','running')", params![group, now()])?;
@@ -1355,7 +1380,7 @@ pub fn stop(conn: &mut Connection, group: i64) -> Result<Vec<Turn>> {
         notice(&tx, group, "notice", "你停止了当前的回复")?;
     }
     tx.commit()?;
-    Ok(running)
+    Ok(targets)
 }
 
 pub fn member_conversations(conn: &Connection, group: i64) -> Result<Vec<i64>> {
@@ -1382,7 +1407,16 @@ pub fn reset_context(conn: &mut Connection, group: i64, expected: &[i64]) -> Res
 }
 
 /// 应用重启后，上次未结束的回复已经失去执行者：有完整结果的照常公开，否则说明中断原因，不自动重做。
-pub fn recover(conn: &mut Connection) -> Result<Vec<i64>> {
+pub fn recover(conn: &mut Connection, tools: &Connection) -> Result<Vec<i64>> {
+    // 仅在本进程启动群调度前执行。旧轮次可能已停止、失败或重置，
+    // 所以从成员执行会话确定范围，不能只查 running 轮次。
+    let conversations: Vec<i64> = collect(conn, "SELECT m.conversation_id
+        FROM butler_chat_group_member m JOIN conversation c ON c.id=m.conversation_id
+        WHERE c.conversation_kind=?1", [MEMBER_KIND], |r| r.get(0))?;
+    tools.execute("UPDATE mcp_tool_call SET status='failed',finished_time=CURRENT_TIMESTAMP,
+        error='应用重启，原群聊工具调用已中断，执行结果无法确认，未自动重试'
+        WHERE status IN ('pending','executing') AND conversation_id IN (SELECT value FROM json_each(?1))",
+        [serde_json::to_string(&conversations)?])?;
     let mut groups = Vec::new();
     for t in running_turns(conn)? {
         let outcome = if interjection::pending(conn, t.id)?.is_some() {

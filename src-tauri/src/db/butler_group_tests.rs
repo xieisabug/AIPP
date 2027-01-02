@@ -766,7 +766,7 @@ fn test_group_recover_publishes_finished_answer_and_reports_unknown() {
     reply(&conn, zhang.conversation_id, "已经答完");
     let pending = route(&mut conn, group.id, other.seq, &[members[1].id], 1).unwrap();
     run(&mut conn, pending[0]);
-    assert_eq!(recover(&mut conn).unwrap(), vec![group.id]);
+    assert_eq!(recover(&mut conn, &recovery_tools()).unwrap(), vec![group.id]);
     let bodies = messages(&conn, group.id, None, 50).unwrap().into_iter().map(|m| m.body).collect::<Vec<_>>();
     assert!(bodies.contains(&"已经答完".to_string()));
     assert!(bodies.iter().any(|b| b.starts_with("李四 没能回复：应用重启")));
@@ -938,6 +938,133 @@ fn test_credential_anchor_is_stable_for_running_turn_and_exact_for_published_rep
     assert_eq!(anchor.seq, question.seq, "queued requests retain the captured anchor after turn completion");
 }
 
+fn recovery_tools() -> Connection {
+    let tools = Connection::open_in_memory().unwrap();
+    tools.execute_batch("CREATE TABLE mcp_tool_call(id INTEGER PRIMARY KEY, conversation_id INTEGER,
+        status TEXT, error TEXT, result TEXT, finished_time TEXT);").unwrap();
+    tools
+}
+
+#[test]
+fn test_group_stop_checks_queued_only_member_once_without_replacing_running_turn() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+    let first = post_user(&mut conn, room.id, "first", "开始", None).unwrap();
+    let ids = route(&mut conn, room.id, first.seq, &[members[0].id, members[1].id], 1).unwrap();
+    run(&mut conn, ids[0]);
+    let next = post_user(&mut conn, room.id, "next", "补充", None).unwrap();
+    route(&mut conn, room.id, next.seq, &[members[0].id, members[1].id], 1).unwrap();
+    let targets = stop(&mut conn, room.id).unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(targets.iter().any(|t| t.id == ids[0] && t.state == "running"));
+    assert!(targets.iter().any(|t| t.member_id == members[1].id && t.state == "queued"));
+    assert!(stop(&mut conn, room.id).unwrap().is_empty());
+    assert!(open_turns(&conn, room.id).unwrap().is_empty());
+}
+
+#[test]
+fn test_group_recovery_closes_abandoned_member_tools_even_after_stop() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let m = &members[0];
+    let first = post_user(&mut conn, room.id, "first", "检查", None).unwrap();
+    let old = route(&mut conn, room.id, first.seq, &[m.id], 1).unwrap()[0];
+    run(&mut conn, old);
+    let tools = recovery_tools();
+    tools.execute("INSERT INTO mcp_tool_call(id,conversation_id,status,result) VALUES
+        (1,?1,'executing',NULL),(2,?1,'pending',NULL),(3,?1,'success','ok'),(4,?2,'executing',NULL)",
+        params![m.conversation_id,room.id]).unwrap();
+    stop(&mut conn, room.id).unwrap();
+    let next = post_user(&mut conn, room.id, "next", "继续检查", None).unwrap();
+    let queued = route(&mut conn, room.id, next.seq, &[m.id], 1).unwrap()[0];
+    recover(&mut conn, &tools).unwrap();
+    let count = || tools.query_row("SELECT count(*) FROM mcp_tool_call
+        WHERE id IN (1,2) AND status='failed' AND error IS NOT NULL AND finished_time IS NOT NULL",
+        [], |r| r.get::<_,i64>(0)).unwrap();
+    assert_eq!(count(), 2);
+    assert_eq!(turn(&conn, old).unwrap().state, "cancelled");
+    assert_eq!(runnable_turns(&conn).unwrap()[0].id, queued);
+    assert!(recover(&mut conn, &tools).unwrap().is_empty());
+    assert_eq!(count(), 2);
+    assert_eq!(tools.query_row("SELECT count(*) FROM mcp_tool_call WHERE
+        (id=3 AND status='success' AND result='ok') OR (id=4 AND status='executing')",
+        [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+}
+
+#[test]
+fn test_group_recovery_does_not_publish_reasoning_or_replay_interrupted_work() {
+    let mut conn = setup();
+    let tools = recovery_tools();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let m = &members[0];
+    let first = post_user(&mut conn, room.id, "first", "处理", None).unwrap();
+    let id = route(&mut conn, room.id, first.seq, &[m.id], 1).unwrap()[0];
+    run(&mut conn, id);
+    conn.execute("INSERT INTO message(conversation_id,message_type,content,finish_time)
+        VALUES(?1,'reasoning','内部思考',CURRENT_TIMESTAMP)", [m.conversation_id]).unwrap();
+    tools.execute("INSERT INTO mcp_tool_call(id,conversation_id,status) VALUES(1,?1,'executing')",
+        [m.conversation_id]).unwrap();
+    assert_eq!(recover(&mut conn, &tools).unwrap(), [room.id]);
+    assert_eq!(turn(&conn, id).unwrap().state, "failed");
+    assert!(recover(&mut conn, &tools).unwrap().is_empty());
+    assert!(runnable_turns(&conn).unwrap().is_empty());
+    let public = messages(&conn, room.id, None, 20).unwrap();
+    assert_eq!(public.iter().filter(|m| m.kind == "error").count(), 1);
+    assert!(!public.iter().any(|m| m.body.contains("内部思考")));
+    let next = post_user(&mut conn, room.id, "next", "新问题", None).unwrap();
+    let new = route(&mut conn, room.id, next.seq, &[m.id], 1).unwrap()[0];
+    run(&mut conn, new);
+    finish_turn(&mut conn, new, Outcome::Reply("正常回复".into())).unwrap();
+    assert_eq!(last_message(&conn, room.id).unwrap().unwrap().body, "正常回复");
+}
+
+#[test]
+fn test_group_relay_review_follows_interrupted_branch_after_restart() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["张三", "李四"]);
+    let first = post_user(&mut conn, room.id, "task", "原任务", None).unwrap();
+    let mut id = route(&mut conn, room.id, first.seq, &[members[0].id], 1).unwrap()[0];
+    for depth in 0..=10 {
+        let (mut t, member, _) = run(&mut conn, id);
+        if depth == 7 {
+            for key in ["第一次插话", "第二次插话"] {
+                let post = post_user(&mut conn, room.id, key, key, None).unwrap();
+                route(&mut conn, room.id, post.seq, &[], 1).unwrap();
+                assert!(interjection::after_interrupt(&mut conn, id, t.input_message_id.unwrap()).unwrap());
+                id = runnable_turns(&conn).unwrap()[0].id;
+                t = run(&mut conn, id).0;
+            }
+        }
+        let target = if member.name == "张三" { "李四" } else { "张三" };
+        let body = format!("@{target} 接力 {depth}");
+        id = finish_turn(&mut conn, id, Outcome::Reply(body)).unwrap().unwrap().relayed[0];
+    }
+    recover(&mut conn, &recovery_tools()).unwrap();
+    let Start::Review(review) = start_turn(&mut conn, id).unwrap() else { panic!("missing review") };
+    assert_eq!(review.origin.seq, first.seq);
+    assert_eq!(review.history.len(), 10);
+    for (i, item) in review.history.iter().enumerate() {
+        assert!(item.body.ends_with(&format!("接力 {}", i + 1)));
+    }
+    finish_relay_review(&mut conn, id, Ok(None)).unwrap();
+    run(&mut conn, id);
+}
+
+#[test]
+fn test_group_broken_relay_history_releases_queue_and_reports_failure() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let q = post_user(&mut conn, room.id, "task", "开始", None).unwrap();
+    let id = route(&mut conn, room.id, q.seq, &[members[0].id], 1).unwrap()[0];
+    conn.execute("UPDATE butler_chat_group_turn SET depth=11,relay_review_pending=1 WHERE id=?1", [id]).unwrap();
+    let next = post_user(&mut conn, room.id, "other", "另一个问题", None).unwrap();
+    let other = route(&mut conn, room.id, next.seq, &[members[0].id], 1).unwrap()[0];
+    assert!(matches!(start_turn(&mut conn, id).unwrap(), Start::Skipped));
+    assert_eq!(turn(&conn, id).unwrap().state, "failed");
+    assert_eq!(last_message(&conn, room.id).unwrap().unwrap().kind, "error");
+    assert_eq!(runnable_turns(&conn).unwrap()[0].id, other);
+}
+
 #[test]
 fn test_onboarding_aux_group_relay_confirmation_resumes_original_branch_once() {
     let mut conn = setup();
@@ -946,6 +1073,7 @@ fn test_onboarding_aux_group_relay_confirmation_resumes_original_branch_once() {
     let turn_id = route(&mut conn, group.id, question.seq, &[members[0].id], 1).unwrap()[0];
     conn.execute("UPDATE butler_chat_group_turn SET depth=11,relay_review_pending=1 WHERE id=?1", [turn_id]).unwrap();
     finish_relay_review(&mut conn, turn_id, Ok(Some(RelayPause::AskUser))).unwrap();
+    assert!(open_turns(&conn, group.id).unwrap().is_empty(), "a paused handoff is not typing");
     assert!(matches!(start_turn(&mut conn, turn_id).unwrap(), Start::Skipped));
     let confirmation = last_message(&conn, group.id).unwrap().unwrap();
     assert!(confirmation.body.contains("已经接力 10 轮"));
@@ -953,6 +1081,7 @@ fn test_onboarding_aux_group_relay_confirmation_resumes_original_branch_once() {
     conn.execute("UPDATE butler_chat_group_member SET delivered_through=?1 WHERE id=?2",
         params![confirmation.seq, members[0].id]).unwrap();
     let answer = post_user(&mut conn, group.id, "yes", "继续", Some(confirmation.seq)).unwrap();
+    assert_eq!(open_turns(&conn, group.id).unwrap()[0].id, turn_id);
     assert!(pending_routes(&conn).unwrap().is_empty());
     assert_eq!(post_user(&mut conn, group.id,"yes","继续",Some(confirmation.seq)).unwrap().seq,answer.seq);
     let (resumed, member, input) = run(&mut conn, turn_id);

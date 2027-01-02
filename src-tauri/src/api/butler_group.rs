@@ -373,6 +373,12 @@ async fn halt(app: &AppHandle, turns: Vec<group::Turn>) -> Vec<String> {
                 continue;
             }
         };
+        if t.state == "queued" {
+            if let Err(error) = super::butler_group_runtime::reconcile_stopped_queue(app, member.conversation_id).await {
+                errors.push(format!("检查 {} 的排队状态失败：{error:#}", member.name));
+            }
+            continue;
+        }
         if let Err(error) = super::butler_peer::halt_turn(app, member.conversation_id, member.name.clone()).await {
             errors.push(format!("停止 {} 的回复失败（群聊 #{}，回复 #{}，会话 #{}）：{error:#}", member.name, t.group_id, t.id, member.conversation_id));
         }
@@ -383,9 +389,9 @@ async fn halt(app: &AppHandle, turns: Vec<group::Turn>) -> Vec<String> {
 #[tauri::command]
 pub async fn stop_butler_group_replies(app_handle: AppHandle, group_id: i64) -> Result<StopSummary, String> {
     desktop()?;
-    let running = database(&app_handle, "停止回复", move |conn| group::stop(conn, group_id)).await?;
-    let stopped = running.len();
-    let errors = halt(&app_handle, running).await;
+    let targets = database(&app_handle, "停止回复", move |conn| group::stop(conn, group_id)).await?;
+    let stopped = targets.iter().filter(|t| t.state == "running").count();
+    let errors = halt(&app_handle, targets).await;
     changed(&app_handle, group_id);
     Ok(StopSummary { stopped, errors })
 }

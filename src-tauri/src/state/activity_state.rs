@@ -405,6 +405,14 @@ impl ConversationActivityManager {
         .await;
     }
 
+    pub(crate) async fn clear_stale_group_focus(&self, app: &tauri::AppHandle, id: i64, revision: u64) {
+        self.update_state(app, id, |activity| {
+            if activity.revision == revision {
+                activity.clear_message_fields(Vec::new());
+            }
+        }).await;
+    }
+
     /// A displaced tool continuation may finish after a newer input has started.
     pub async fn finish_continuation(&self, app: &tauri::AppHandle, conversation: i64, source: i64) {
         self.update_state(app, conversation, |activity| {

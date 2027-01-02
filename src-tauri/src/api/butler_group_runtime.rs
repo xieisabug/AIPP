@@ -29,6 +29,7 @@ struct Runtime {
     dispatching: HashSet<i64>,
     checking: HashMap<i64, Option<i64>>,
     idle: HashMap<i64, Instant>,
+    unowned: HashMap<i64, (u64, Vec<i64>, Instant)>,
 }
 
 type Shared = Arc<Mutex<Runtime>>;
@@ -58,15 +59,100 @@ impl Drop for Release {
     }
 }
 
-/// 成员是否仍在工作：模型或工具在执行、在等用户回答或审批，或原生通道仍有进行中的轮次。
-async fn busy(app: &AppHandle, conversation: i64) -> anyhow::Result<bool> {
-    if super::butler_peer::busy(app, conversation).await? {
+// 只有活动标记、未结束的工具和执行者连续不匹配时才开始计时。
+// 模型正常运行或正在等待用户时没有时长上限。
+fn activity_busy(state: &Shared, conversation: i64, reported: Option<(u64, &[i64])>, live: bool, now: Instant) -> bool {
+    let mut runtime = lock(state);
+    let Some((revision, calls)) = reported.filter(|_| !live) else {
+        runtime.unowned.remove(&conversation);
+        return live;
+    };
+    let entry = runtime.unowned.entry(conversation).or_insert_with(|| (revision, calls.to_vec(), now));
+    if entry.0 != revision || entry.1 != calls {
+        *entry = (revision, calls.to_vec(), now);
+    }
+    now.duration_since(entry.2) < IDLE_GRACE
+}
+
+async fn has_live_owner(app: &AppHandle, conversation: i64) -> anyhow::Result<bool> {
+    Ok(app.state::<crate::state::message_token::MessageTokenManager>().has_running_task(conversation).await
+        || super::ai_api::native_queue::bound_turn_active(app, conversation).await?
+        || crate::mcp::execution_api::continuation_running(conversation).await
+        || super::butler_peer::has_pending_interaction(app, conversation).await
+        || app.state::<super::ai::acp::AcpElicitationState>().has_pending_request_for_conversation(conversation).await
+        || !app.state::<crate::mcp::builtin_mcp::interaction::InteractionState>()
+            .list_preview_code_requests_for_conversation(conversation).await.is_empty()
+        || crate::vault::approval::pending_conversation_ids().contains(&conversation))
+}
+
+fn unfinished_calls(conn: &rusqlite::Connection, conversation: i64) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT id FROM mcp_tool_call WHERE conversation_id=?1
+        AND status IN ('pending','executing') ORDER BY id")?;
+    let rows = stmt.query_map([conversation], |r| r.get(0))?;
+    rows.collect()
+}
+
+fn abandon_unowned_calls(conn: &mut rusqlite::Connection, conversation: i64, ids: &[i64]) -> anyhow::Result<bool> {
+    // 先拿数据库写锁，避免等待 SQLite 时占用所有会话的本机执行登记表。
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if unfinished_calls(&tx, conversation)? != ids { return Ok(false); }
+    crate::mcp::execution_api::with_local_tool_activity(|active| {
+        let held = super::approval_attention::list_held_tool_call_ids(conversation);
+        if ids.iter().any(|id| active.contains(id) || held.contains(id)) {
+            return Ok(false);
+        }
+        tx.execute("UPDATE mcp_tool_call SET status='failed',finished_time=CURRENT_TIMESTAMP,
+            error='群聊工具调用已失去执行者，结果无法确认，未自动重试'
+            WHERE conversation_id=?1 AND status IN ('pending','executing') AND id IN (SELECT value FROM json_each(?2))",
+            rusqlite::params![conversation, serde_json::to_string(ids)?])?;
+        tx.commit()?;
+        Ok(true)
+    })
+}
+
+pub(super) async fn reconcile_stopped_queue(app: &AppHandle, conversation: i64) -> anyhow::Result<()> {
+    // 与新输入的写入、执行句柄登记互斥。用户已明确停止排队，只清理没有执行者的记录。
+    let _admission = super::butler_peer::admit_turn(conversation).await;
+    reconcile_activity(app, None, conversation).await?;
+    Ok(())
+}
+
+async fn reconcile_activity(app: &AppHandle, poll: Option<&Shared>, conversation: i64) -> anyhow::Result<bool> {
+    use crate::db::mcp_db::MCPDatabase;
+    if has_live_owner(app, conversation).await? {
+        if let Some(state) = poll { lock(state).unowned.remove(&conversation); }
         return Ok(true);
     }
-    if super::ai::agent_driver::lifecycle::session_binding(app, conversation)?.is_some() {
-        if let Some(session) = super::ai::agent_driver::lifecycle::lookup_session(app, conversation).await? {
-            return Ok(session.snapshot["has_active_prompt"].as_bool() == Some(true));
+    let manager = app.state::<crate::state::activity_state::ConversationActivityManager>();
+    let focus = manager.get_runtime_state(conversation).await;
+    let calls = unfinished_calls(&MCPDatabase::new(app)?.conn, conversation)?;
+    let held = super::approval_attention::list_held_tool_call_ids(conversation);
+    let live = calls.iter().any(|id| held.contains(id))
+        || crate::mcp::tool_review::any_under_review(&calls).await
+        || crate::mcp::execution_api::with_local_tool_activity(|active| calls.iter().any(|id| active.contains(id)));
+    let reported = (focus.is_running || !calls.is_empty()).then_some((focus.revision, calls.as_slice()));
+    if let Some(state) = poll {
+        if activity_busy(state, conversation, reported, live, Instant::now()) { return Ok(true); }
+    } else if live {
+        return Ok(true);
+    }
+    if reported.is_some() {
+        if has_live_owner(app, conversation).await?
+            || crate::mcp::tool_review::any_under_review(&calls).await
+            || manager.get_runtime_state(conversation).await.revision != focus.revision {
+            return Ok(true);
         }
+        if !calls.is_empty() {
+            let worker = app.clone();
+            let confirmed = calls.clone();
+            let cleared = tokio::task::spawn_blocking(move || {
+                abandon_unowned_calls(&mut MCPDatabase::new(&worker)?.conn, conversation, &confirmed)
+            }).await??;
+            if !cleared { return Ok(true); }
+        }
+        manager.clear_stale_group_focus(app, conversation, focus.revision).await;
+        if let Some(state) = poll { lock(state).unowned.remove(&conversation); }
+        tracing::warn!(conversation, ?calls, "reconciled abandoned group activity");
     }
     Ok(false)
 }
@@ -84,7 +170,7 @@ async fn settle(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::R
         let _ = tauri::Emitter::emit(app,"group_receipts_changed",turn.group_id);
         crate::sync::schedule_sync_after_local_change(app);
     }
-    let working = busy(app, conversation).await?;
+    let working = reconcile_activity(app, Some(state), conversation).await?;
     if !working && evidence == Evidence::Pending && turn.input_message_id.is_some() {
         // A declined/skipped tool batch may have no generic continuation. Its
         // recorded output can still be used to resume the group's original work.
@@ -275,7 +361,7 @@ async fn start(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::Re
     let conversation = database(app, "读取成员", move |conn| Ok(group::member(conn, member_id)?.conversation_id))
         .await.map_err(anyhow::Error::msg)?;
     // 上一轮被停止后执行可能还在收尾，等它真正空闲再开始，避免与旧执行交错。
-    if busy(app, conversation).await? {
+    if reconcile_activity(app, Some(state), conversation).await? {
         return Ok(());
     }
     let id = turn.id;
@@ -328,6 +414,18 @@ async fn record_failure(app: &AppHandle, id: i64, group_id: i64, reason: String)
     changed(app, group_id);
 }
 
+struct CheckGuard {
+    state: Shared,
+    id: i64,
+    pending: Option<i64>,
+}
+
+impl Drop for CheckGuard {
+    fn drop(&mut self) {
+        if lock(&self.state).checking.remove(&self.id).flatten() > self.pending { wake(); }
+    }
+}
+
 async fn tick(app: &AppHandle, state: &Shared) -> anyhow::Result<()> {
     // 关闭管家只阻止新的回复；已经开始的回复照常结算。
     let running = database(app, "读取进行中的回复", |conn| group::running_turns(conn)).await.map_err(anyhow::Error::msg)?;
@@ -338,14 +436,15 @@ async fn tick(app: &AppHandle, state: &Shared) -> anyhow::Result<()> {
         // Keep that wake for the member instead of waiting for the polling timer.
         if lock(state).checking.insert(id, pending).is_some() { continue; }
         let (app, state) = (app.clone(), state.clone());
+        let check = CheckGuard { state: state.clone(), id, pending };
         tauri::async_runtime::spawn(async move {
+            let _check = check;
             if let Err(error) = interjection::deliver(&app, &turn).await {
                 tracing::warn!(turn = id, %error, "group interjection delivery failed; will recheck");
             }
             if let Err(error) = settle(&app, &state, turn).await {
                 tracing::warn!(turn = id, error = %format!("{error:#}"), "group turn settle failed; will retry");
             }
-            if lock(&state).checking.remove(&id).flatten() > pending { wake(); }
         });
     }
     if super::butler_api::ensure_butler_enabled(app).await.is_err() {
@@ -365,7 +464,11 @@ async fn tick(app: &AppHandle, state: &Shared) -> anyhow::Result<()> {
 
 pub fn start_runtime(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        match database(&app, "恢复", group::recover).await {
+        let startup = app.clone();
+        match database(&app, "恢复", move |conn| {
+            let tools = crate::db::mcp_db::MCPDatabase::new(&startup)?;
+            group::recover(conn, &tools.conn)
+        }).await {
             Ok(groups) => groups.into_iter().for_each(|id| changed(&app, id)),
             Err(error) => tracing::error!(%error, "group recovery failed; unfinished replies will be settled by the dispatcher"),
         }

@@ -370,10 +370,18 @@ pub async fn get_butler_exchange_context(app_handle: AppHandle, conversation_id:
 
 pub(super) async fn busy(app: &AppHandle, id: i64) -> anyhow::Result<bool> {
     if app.state::<ConversationActivityManager>().get_runtime_state(id).await.is_running
-        || super::ai_api::native_queue::bound_turn_active(app, id).await? {
+        || super::ai_api::native_queue::bound_turn_active(app, id).await?
+        || has_pending_interaction(app, id).await {
         return Ok(true);
     }
-    if !app
+    Ok(MCPDatabase::new(app)?
+        .get_mcp_tool_calls_by_conversation(id)?
+        .iter()
+        .any(|c| matches!(c.status.as_str(), "executing" | "pending")))
+}
+
+pub(super) async fn has_pending_interaction(app: &AppHandle, id: i64) -> bool {
+    !app
         .state::<crate::mcp::builtin_mcp::OperationState>()
         .list_permission_requests_for_conversation(id)
         .await
@@ -388,13 +396,6 @@ pub(super) async fn busy(app: &AppHandle, id: i64) -> anyhow::Result<bool> {
             .list_requests_for_conversation(id)
             .await
             .is_empty()
-    {
-        return Ok(true);
-    }
-    Ok(MCPDatabase::new(app)?
-        .get_mcp_tool_calls_by_conversation(id)?
-        .iter()
-        .any(|c| matches!(c.status.as_str(), "executing" | "pending")))
 }
 
 /// A queued user message has priority over peer delivery, even between active turns.

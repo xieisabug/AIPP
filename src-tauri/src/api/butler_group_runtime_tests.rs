@@ -1,5 +1,79 @@
 use super::*;
 
+#[tokio::test]
+async fn test_group_missing_steer_receipt_releases_check_after_actor_ends() {
+    let receipt = std::future::pending::<Result<(), &'static str>>();
+    let result = tokio::time::timeout(Duration::from_secs(1),
+        interjection::wait_for_receipt(receipt, std::future::ready(()))).await;
+    assert!(matches!(result, Ok(None)), "lost receipt must not block settlement forever");
+}
+
+#[tokio::test]
+async fn test_group_live_steer_waits_and_prefers_actual_receipt() {
+    let receipt = async {
+        tokio::task::yield_now().await;
+        Ok::<_, &'static str>(())
+    };
+    assert_eq!(interjection::wait_for_receipt(receipt, std::future::pending()).await, Some(Ok(())));
+    assert_eq!(interjection::wait_for_receipt(std::future::ready(Err("rejected")),
+        std::future::ready(())).await, Some(Err("rejected")));
+}
+
+#[test]
+fn test_group_stale_activity_releases_queue_only_after_grace() {
+    let shared = Shared::default();
+    let now = Instant::now();
+    let later = now + IDLE_GRACE;
+    let focus = Some((1, &[] as &[i64]));
+    assert!(activity_busy(&shared, 7, focus, false, now));
+    assert!(!activity_busy(&shared, 7, focus, false, later), "stale focus has no executor");
+    assert!(activity_busy(&shared, 7, focus, true, later), "live owner must always win");
+    assert!(activity_busy(&shared, 7, focus, false, later), "grace restarts when owner leaves");
+    assert!(activity_busy(&shared, 7, Some((2, &[10])), false, later + IDLE_GRACE));
+    assert!(activity_busy(&shared, 7, Some((2, &[11])), false, later + IDLE_GRACE * 2));
+    assert!(!activity_busy(&shared, 7, None, false, later));
+    assert!(activity_busy(&shared, 7, None, true, later), "real work between UI updates");
+}
+
+#[test]
+fn test_group_check_dropped_during_delivery_releases_slot() {
+    let state = Shared::default();
+    lock(&state).checking.insert(42, Some(8));
+    let guard = CheckGuard { state: state.clone(), id: 42, pending: Some(8) };
+    drop(guard);
+    assert!(!lock(&state).checking.contains_key(&42));
+}
+
+#[tokio::test]
+async fn test_group_owner_tracks_real_task_until_it_finishes() {
+    let manager = crate::state::message_token::MessageTokenManager::new();
+    let (send, receive) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move { receive.await.unwrap() });
+    manager.store_abort_handle(42, task.abort_handle()).await;
+    assert!(manager.has_running_task(42).await);
+    send.send(()).unwrap();
+    task.await.unwrap();
+    assert!(!manager.has_running_task(42).await);
+}
+
+#[test]
+fn test_group_abandoned_tools_recheck_ownership_and_scope() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE mcp_tool_call(id INTEGER PRIMARY KEY, conversation_id INTEGER,
+        status TEXT, finished_time TEXT, error TEXT);
+        INSERT INTO mcp_tool_call(id,conversation_id,status) VALUES
+        (-90211,1,'pending'),(-90210,1,'executing'),(13,1,'success'),(14,2,'executing');").unwrap();
+    let ids = [-90211, -90210];
+    assert!(!abandon_unowned_calls(&mut conn, 1, &ids[..1]).unwrap());
+    let owner = crate::mcp::execution_api::hold_test_tool_execution(ids[1]);
+    assert!(!abandon_unowned_calls(&mut conn, 1, &ids).unwrap());
+    assert_eq!(unfinished_calls(&conn, 1).unwrap(), ids);
+    drop(owner);
+    assert!(abandon_unowned_calls(&mut conn, 1, &ids).unwrap());
+    assert!(unfinished_calls(&conn, 1).unwrap().is_empty());
+    assert_eq!(unfinished_calls(&conn, 2).unwrap(), [14]);
+}
+
 fn turn(round: i64, rounds: i64) -> group::Turn {
     group::Turn {
         id: 1, group_id: 1, member_id: 1, trigger_seq: 1, origin_seq: 1, depth: 0, round, rounds, state: "running".into(),
